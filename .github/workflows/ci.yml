@@ -156,6 +156,7 @@ jobs:
         with:
           node-version: 26.x
           cache: pnpm
+      - uses: j5ik2o/ci/actions/aislop-bootstrap-verify@aislop-check-v8
       - name: Enable Corepack
         run: corepack enable
       - name: Install dependencies
