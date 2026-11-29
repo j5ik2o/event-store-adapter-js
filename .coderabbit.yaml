@@ -32,6 +32,11 @@ reviews:
     - "!.kiro/**"
     - "!openspec/**"
 
+  path_instructions:
+    - path: ".github/workflows/**"
+      instructions: |
+        workflow から aislop の照合のステップ（j5ik2o/ci の actions/aislop-bootstrap-verify。aislop-check-v8 から配る）を外す差分、そのステップに if: false か continue-on-error を付ける差分、uses の ref を差し替える差分、必須の判定（CI Success など）の needs から外す差分は、必ず指摘する。根拠: https://github.com/j5ik2o/ci/issues/52
+
   auto_review:
     enabled: true
     drafts: false
