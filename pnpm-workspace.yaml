@@ -15,3 +15,7 @@ minimumReleaseAgeExclude:
   - "electron-to-chromium"
   - "node-releases"
   - "protobufjs"
+overrides:
+  "cross-spawn@^7.0.0": "^7.1.2"
+  "glob@^13.0.0": "^13.0.7"
+  "glob@^14.0.0": "^14.0.7"

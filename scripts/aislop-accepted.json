@@ -180,7 +180,7 @@
           "engine": "security",
           "rule": "security/vulnerable-dependency",
           "file": "package.json",
-          "message": "glob (moderate) — Glob: AbortSignal cancellation bypass allows post-timeout filesystem traversal"
+          "message": "glob (moderate) — Glob: AbortSignal cancellation bypass allows post-timeout filesystem traversal (2 advisories)"
         },
         {
           "engine": "security",
