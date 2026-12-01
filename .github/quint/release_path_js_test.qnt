@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// js（#1161）の決まった手順の経路。release_path_test.qnt（rs の bde9f7f の写し）は変えず、js の分はこのファイルに置く。
+// js（#1161）の決まった手順の経路。release_path_test.qnt（rs の 4c461fc の写し）は変えず、js の分はこのファイルに置く。
 // 実行: quint test release_path_js_test.qnt --main=jsPathsTest
 
 // js：npm は受け付け＝公開。公開のあとの確認は別のジョブ（confirm）。GitHub のリリースは確認のあと（RELEASE_AFTER_CONFIRM）。

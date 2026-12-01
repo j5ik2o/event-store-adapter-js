@@ -722,3 +722,85 @@ module rsPathsTest {
       .then(githubRelease(3))
       .expect(s.publishOrder == [2, 3] and s.releases.contains(3) and s.duplicateAttempts == 0 and safety)
 }
+
+// rs#390（scala#937・rs#385）：移行前の版（LEGACY = Set(1)）が処理中のまま確認の時間切れ（CONFIRM_ATTEMPTS = 8）になっても、
+// publishFailed に入らず（二重公開の経路を塞ぐ）、confirm が whileProcessing の TimedOut として残り、
+// rerunConfirm と confirmPoll で公開後の反映を見えるようにできる（kotlin の定数と同じ構成）
+module legacyTimeoutTest {
+  import release_path(
+    VERSIONS = 1.to(4), INIT_VER = 2, INIT_PRE = true, INIT_TAG = 1, LEGACY = Set(1), REQUIRED_PUBLISHED = Set(1),
+    TAG_IS_PUBLISH = false, ASYNC_PORTAL = true, PRECHECK_SEES_DEPLOYMENTS = true, MANUAL_TAGS = false, OTHER_PRS = false,
+    LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
+    NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
+    RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true,
+    RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+  ).* from "./release_path"
+
+  // scala#937 の stuckTest の経路：8 回の確認で時間切れになっても confirm が残り、遅れて PUBLISHED になったあと
+  // rerunConfirm → confirmPoll で見えるようになり、requiredPublished も真になる
+  run legacyWaitTimeoutThenVisibleTest =
+    init
+      .then(publishLegacy(1))
+      .then(8.reps(_ => confirmPoll(1)))
+      .expect(s.confirm.keys().contains(1)
+              and s.confirm.get(1).status == TimedOut
+              and s.confirm.get(1).whileProcessing
+              and not(s.publishFailed.contains(1))
+              and deployOf(s, 1) == Processing
+              and wLegacyWaitTimedOut
+              and safety)
+      .then(portalResolveAt(1, true, 1))
+      .expect(deployOf(s, 1) == Published and not(isVisible(s, 1)) and not(requiredPublished(s)) and safety)
+      .then(rerunConfirm(1))
+      .then(confirmPoll(1))
+      .expect(s.confirm.get(1).status == Confirmed
+              and isVisible(s, 1)
+              and requiredPublished(s)
+              and s.duplicateAttempts == 0
+              and safety)
+
+  // 処理中の時間切れの直後、publishFailed に入らないため rerunPublishJob は動かず、処理中のため publishLegacy も動かない
+  run legacyWaitTimeoutNoRerunPublishTest =
+    init
+      .then(publishLegacy(1))
+      .then(8.reps(_ => confirmPoll(1)))
+      .then(rerunPublishJob(1).fail())
+
+  run legacyWaitTimeoutNoDuplicateLegacyTest =
+    init
+      .then(publishLegacy(1))
+      .then(8.reps(_ => confirmPoll(1)))
+      .then(publishLegacy(1).fail())
+
+  // 処理中の時間切れのあとに FAILED になった場合は、publishLegacy で再実行して PUBLISHED → 確認まで回復できる
+  run legacyWaitTimeoutThenFailedRepublishTest =
+    init
+      .then(publishLegacy(1))
+      .then(8.reps(_ => confirmPoll(1)))
+      .then(portalResolveAt(1, false, 0))
+      .expect(deployOf(s, 1) == Failed and not(s.publishFailed.contains(1)) and safety)
+      .then(publishLegacy(1))
+      .then(portalResolveAt(1, true, 1))
+      .then(confirmPoll(1))
+      .expect(s.confirm.get(1).status == Confirmed
+              and isVisible(s, 1)
+              and requiredPublished(s)
+              and s.duplicateAttempts == 0
+              and safety)
+
+  // 処理中の時間切れから回復して見えるようになったあと、新しい版（版 2）のタグと公開が通る
+  run legacyWaitTimeoutThenNewerReleaseTest =
+    init
+      .then(publishLegacy(1))
+      .then(8.reps(_ => confirmPoll(1)))
+      .then(portalResolveAt(1, true, 1))
+      .then(rerunConfirm(1))
+      .then(confirmPoll(1))
+      .expect(requiredPublished(s) and safety)
+      .then(openReleasePR(2))
+      .then(mergePR(0, 0))
+      .then(tagJob(2))
+      .then(publishJobAt(2, false, 0, 0))
+      .then(portalResolveAt(2, true, 0))
+      .expect(s.publishOrder == [1, 2] and s.duplicateAttempts == 0 and safety)
+}

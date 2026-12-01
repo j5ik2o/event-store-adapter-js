@@ -2,12 +2,12 @@
 
 `release_path.qnt` models the release path: the version pull request, the merge, the release gate, the tag, the publish job, the publish target, the checks after publishing and the GitHub release. `release_path_test.qnt` runs fixed paths through the model.
 
-`release_path.qnt` and `release_path_test.qnt` are copies of `.github/quint/` in j5ik2o/event-store-adapter-rs at `bde9f7f`, byte for byte, so that the model stays the same in every repository until it moves to a shared source. Check them with:
+`release_path.qnt` and `release_path_test.qnt` are copies of `.github/quint/` in j5ik2o/event-store-adapter-rs at `4c461fc`, byte for byte, so that the model stays the same in every repository until it moves to a shared source. Check them with:
 
 ```sh
 shasum -a 256 .github/quint/release_path.qnt .github/quint/release_path_test.qnt
-# 584ec970a94f51851d67f172030065801822a844f930fe4eac2bf4bb603a5383  release_path.qnt
-# 3676c44f26e591eb6cca4dfbd6c3ba323a99812ef695aaaf1bac2e925eae7c69  release_path_test.qnt
+# ab30d79618277da21ebecefe1690f8cbbcfcd0f05c88d6ce4f6cd8583a2faf87  release_path.qnt
+# e28e03aa73dcecfb3a793361aab57bfe60811372c0f1a73bbc4218569ecbe564  release_path_test.qnt
 ```
 
 The js parts are in their own files, which import the model with `from "./release_path"`:
@@ -26,6 +26,18 @@ One clock tick is 60 seconds (one check). The instance `jsBefore1161` in `releas
 - `jsPathsTest`: a release within the wait, a release refused while `confirm` waits, a timeout recovered by re-running only the failed jobs (`confirm`, then `github-release`) with one publish, a second publish refused by npm after the precheck missed the version (`PRECHECK_SEES_DEPLOYMENTS = false`, as in `jsPrecheckMisses`), and two releases in a row.
 
 How the jobs map to the model: the `release` job is `publishJob` (up to the publish). The `confirm` job is `confirmPoll`, and re-running it is `rerunConfirm`. The `github-release` job is `githubRelease`. Outside the model: the provenance, a manual start without provenance, a `latest` newer than the version, and which release is GitHub's Latest; the tests in `.github/tests/` check them. The copied model lets a re-run `release` job end with success when the precheck reads the version as published (`resumePublishJob`); the real `npm_before` stops with an error instead, and CONTRIBUTING gives the steps by hand.
+
+## Legacy wait-timeout design (`rs#390`, `scala#937`, `rs#385`)
+
+Pre-migration versions (`LEGACY`, e.g. `v5.2.0` in kotlin and scala) are published by re-running the old release workflow (`publishLegacy`) under manual procedure R3 (verify no `Processing` or `Published` deployment exists on Central Portal before re-running). They do not run the new `publishJob` / `resumePublishJob` workflow.
+
+- **State on `confirmPoll` wait timeout (`waitTimedOut`)**: For `LEGACY` versions, `confirmPoll` does not delete `confirm[v]` and does not add `v` to `publishFailed` (matching `portalResolveAt`'s `Failed` branch). Instead, it marks `confirm[v]` as `TimedOut` with `whileProcessing: true`.
+- **Recovery paths**:
+  - While `Processing` or after `Published` (with reflection delay `d > 0`): `rerunConfirm(v)` resets `confirm[v]` to `Waiting` (allowed for `LEGACY` even when `whileProcessing` is `true`, modeling the operator re-checking Central Portal / repo1), and `confirmPoll(v)` advances `clock` until `isVisible(s, v)` and `Confirmed` hold.
+  - If Central Portal resolves to `Failed`: `publishLegacy(v)` can resubmit under R3.
+- **No duplicate legacy publish**: Because `LEGACY` versions never enter `publishPending`, `publishFailed`, or `publishSkipped`, `rerunPublishJob` / `publishJob` (including `OLD_PUBLISH` in `scalaBeforeR5`) can never run on a `LEGACY` version or race with manual `publishLegacy`.
+- **Invariant and witness**: `I8d` (`legacyRecoverable`, included in `safety`) asserts that `LEGACY` versions never enter `publishPending`/`publishFailed`/`publishSkipped` and always keep a recoverable `confirm` entry while `inFlightOrDone` and not yet visible. `wLegacyWaitTimedOut` witnesses reachability of the `LEGACY` wait-timeout state, and `legacyTimeoutTest` exercises the `scala#937` path end to end.
+- **Scope and limits**: First-poll clock offset (`rs#386`) is out of scope. Time is abstracted as discrete `confirmPoll` ticks; wall-clock drift and out-of-band workflow edits outside the modeled actions are not modeled.
 
 ## Running
 

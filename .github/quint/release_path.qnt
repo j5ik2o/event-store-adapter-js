@@ -537,19 +537,26 @@ module release_path {
       val waitTimedOut = d == Processing and st.statusAttempts + 1 >= CONFIRM_ATTEMPTS
       // 待ちの手順が PUBLISHED を読むと、公開のジョブは成功で終わる
       val jobOk = if (d == Published) s.jobOk.union(Set(v)) else s.jobOk
-      if (waitTimedOut)
+      if (waitTimedOut and not(LEGACY.contains(v)))
         s' = { ...s, clock: now, confirm: s.confirm.keys().exclude(Set(v)).mapBy(x => s.confirm.get(x)),
                publishFailed: s.publishFailed.union(Set(v)) }
+      else if (waitTimedOut)
+        // 移行前の版（LEGACY）は新しい公開のジョブ（resumePublishJob）を持たない。
+        // publishFailed に入れず（portalResolveAt の FAILED の枝と揃える。入れると古い publish.yml が二重に出しうる：rs#385）、
+        // confirm を whileProcessing の TimedOut として残す（scala#937）。回復は rerunConfirm で待ちに戻すか、FAILED 後の publishLegacy
+        s' = { ...s, clock: now,
+               confirm: s.confirm.put(v, { ...polled, status: TimedOut, whileProcessing: true, lastPoll: now }) }
       else s' = { ...s, clock: now, jobOk: jobOk, confirm: s.confirm.put(v, { ...polled, lastPoll: now }) },
     },
   }
 
-  // 12. repo1 の反映の時間切れからの回復。正しい手順：確認のジョブだけを再実行する（公開はしない）
+  // 12. repo1 の反映の時間切れからの回復。正しい手順：確認のジョブだけを再実行する（公開はしない）。
+  //     移行前の版（LEGACY）は処理中の時間切れ（whileProcessing）もここから確認を再開する（rs#390）
   action rerunConfirm(v: int): bool = all {
     not(RERUN_WHOLE_PUBLISH),
     s.confirm.keys().contains(v),
     s.confirm.get(v).status == TimedOut,
-    not(s.confirm.get(v).whileProcessing),
+    not(s.confirm.get(v).whileProcessing) or LEGACY.contains(v),
     s' = { ...s, confirm: s.confirm.put(v, { status: Waiting, attempts: 0, statusAttempts: 0, whileProcessing: false, lastPoll: -1 }) },
   }
 
@@ -755,6 +762,18 @@ module release_path {
                  or ((s.publishFailed.contains(v) or (RERUN_CANCELLED and s.publishSkipped.contains(v))) and resumable(s, v))
                  or s.unknown.keys().size() > 0 or s.stale.size() > 0 or s.noneConflict.size() > 0))
 
+  // I8d（rs#390・scala#937・rs#385）. 移行前の版（LEGACY）は新しい公開のジョブの経路（publishPending・publishFailed・publishSkipped）に
+  //     入らない。処理中・公開済みでまだ公開先に見えていないなら、確認（confirmPoll か rerunConfirm）で時計を進めて見えるようにできる
+  val legacyRecoverable: bool =
+    LEGACY.forall(v =>
+      not(s.publishPending.contains(v))
+      and not(s.publishFailed.contains(v))
+      and not(s.publishSkipped.contains(v))
+      and ((inFlightOrDone(s, v) and not(isVisible(s, v)))
+           implies (s.confirm.keys().contains(v)
+                    and (s.confirm.get(v).status == Waiting
+                         or (s.confirm.get(v).status == TimedOut and not(RERUN_WHOLE_PUBLISH))))))
+
   // I9. 公開済み（PUBLISHED）の版の確認が時間切れになるのは、反映の遅れが待ちの上限を超えたときだけ（js#1161）。
   //     処理中のままの時間切れは、確認だけを再実行して待つ
   //     （#862 の CodeRabbit の指摘で強めた）反映の確認が時間切れなら、最後の確認の時刻（lastPoll）には、公開先はまだ返していない。
@@ -781,7 +800,7 @@ module release_path {
     RELEASE_AFTER_CONFIRM implies releaseOnlyAfterConfirmed,
     publishedOnlyFromReleasePR, publishedMonotonic, tagsMonotonic, noDuplicatePublish,
     gateTagsOnReleaseCommits, legacyFromItsTag, legacyBeforeNewer, requiredVisibleBeforeNewer, releaseOnlyAfterPublished,
-    stopsAreRecoverable, untaggedReleaseRecoverable, publishedReleaseRecoverable, timeoutOnlyBeyondBudget, noReleaseForFailed, noUploadWhileUnknown,
+    stopsAreRecoverable, untaggedReleaseRecoverable, publishedReleaseRecoverable, legacyRecoverable, timeoutOnlyBeyondBudget, noReleaseForFailed, noUploadWhileUnknown,
   }
 
   // 確認の上限が反映の遅れを覆うなら、PUBLISHED の版の確認は時間切れにならない（js#1161 の直しの条件）
@@ -809,6 +828,8 @@ module release_path {
   val wFailedThenPublished: bool = s.failedOnce.exists(v => s.published.contains(v))
   val wJobFailedAfterSubmit: bool = s.jobFailedAfterSubmit.size() > 0
   val wLegacyPublished: bool = LEGACY.exists(v => s.published.contains(v))
+  val wLegacyWaitTimedOut: bool =
+    LEGACY.exists(v => s.confirm.keys().contains(v) and s.confirm.get(v).status == TimedOut and s.confirm.get(v).whileProcessing)
   val wNewerAfterLegacy: bool = LEGACY.exists(v => s.published.contains(v) and s.published.exists(w => w > v))
   val wOtherVersionMerged: bool = s.commits.keys().exists(i => i > 1 and not(s.commits.get(i).squashOfReleasePR)
                                                           and s.commits.get(i).ver != s.commits.get(s.commits.get(i).parent).ver)

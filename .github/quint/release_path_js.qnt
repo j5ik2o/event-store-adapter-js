@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// js（#1161）の instance。release_path.qnt は j5ik2o/event-store-adapter-rs の bde9f7f のものを一字一句そのまま写し、
+// js（#1161）の instance。release_path.qnt は j5ik2o/event-store-adapter-rs の 4c461fc のものを一字一句そのまま写し、
 // js の分はこのファイルに置く（写したファイルは sha256 で照合できる。README）。
 //
 // 時間の1刻みは60秒（確認の1回を60秒と数える）。jsBefore1161（release_path.qnt）は10秒刻みで、刻みが違う。
