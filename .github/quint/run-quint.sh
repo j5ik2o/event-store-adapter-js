@@ -38,7 +38,7 @@ NEGATIVE_CI=(jsBefore1161:neverTimesOutAfterPublished jsShortConfirm:neverTimesO
 TESTS_CI=(release_path_js_test.qnt:jsPathsTest release_path_test.qnt:confirmBoundaryTest)
 TESTS_ALL=("${TESTS_CI[@]}" release_path_test.qnt:rsPathsTest release_path_test.qnt:javaPathsTest
   release_path_test.qnt:kotlinPathsTest release_path_test.qnt:scalaPathsTest release_path_test.qnt:javaR2aOnlyTest
-  release_path_test.qnt:javaR2bPathsTest release_path_test.qnt:tagRecoveryTest)
+  release_path_test.qnt:javaR2bPathsTest release_path_test.qnt:tagRecoveryTest release_path_test.qnt:legacyTimeoutTest)
 
 if [[ "$mode" == ci ]]; then
   samples=500
