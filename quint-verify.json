@@ -1,0 +1,25 @@
+{
+  "specs": [
+    {
+      "spec": ".github/quint/release_path_js.qnt",
+      "main": "js",
+      "invariant": "safety",
+      "max_steps": 5,
+      "timeout_sec": 180
+    },
+    {
+      "spec": ".github/quint/release_path_js.qnt",
+      "main": "js",
+      "invariant": "neverTimesOutAfterPublished",
+      "max_steps": 5,
+      "timeout_sec": 180
+    },
+    {
+      "spec": ".github/quint/release_path_js.qnt",
+      "main": "jsPrecheckMisses",
+      "invariant": "publishedMonotonic",
+      "max_steps": 5,
+      "timeout_sec": 180
+    }
+  ]
+}
