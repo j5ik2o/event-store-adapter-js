@@ -186,7 +186,7 @@
           "engine": "security",
           "rule": "security/vulnerable-dependency",
           "file": "package.json",
-          "message": "minimatch (moderate) — minimatch has potential denial of service via globparts amplification"
+          "message": "minimatch (moderate) — minimatch has potential denial of service via globparts amplification (2 advisories)"
         }
       ]
     },
