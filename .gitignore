@@ -4,6 +4,7 @@ node_modules/
 # Build output
 dist/
 coverage/
+_apalache-out/
 
 # Debug logs
 npm-debug.log
