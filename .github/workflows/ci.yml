@@ -156,7 +156,7 @@ jobs:
         with:
           node-version: 26.x
           cache: pnpm
-      - uses: j5ik2o/ci/actions/aislop-bootstrap-verify@aislop-check-v8
+      - uses: j5ik2o/ci/actions/aislop-bootstrap-verify@aislop-check-v12
       - name: Enable Corepack
         run: corepack enable
       - name: Install dependencies
@@ -440,7 +440,7 @@ jobs:
           echo "a5ec3e5cc659329891eb4f995fbdbd68cde2fe90b9166d4f103bdf7341b263ad  conformance/manifest.json" | sha256sum -c -
           echo "37c91f8f94e10c73513a9c1deef990ea4deea96d5001ae700d6bf799658d0e32  api-surface/surface.json" | sha256sum -c -
           echo "95c189b5e7c0f65967d366d6b0060e7f66d9cc5df7158a382f69750e40d1b37d  user-docs/template.json" | sha256sum -c -
-          echo "104386e9257a05cf8766e12e43e89fe5ff2328b9601c0a24e421c12e76df29dd  tools/user-docs/check.py" | sha256sum -c -
+          echo "09a0baf114cc79681f5590e781312a4d990b8832118099b8dbd3f8d0aeae0954  tools/user-docs/check.py" | sha256sum -c -
           python3 tools/user-docs/check.py
       - name: Test semver detection
         run: |

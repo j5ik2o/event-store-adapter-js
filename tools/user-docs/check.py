@@ -2,13 +2,13 @@
 """利用者向けの文書が、型の正本（user-docs/template.json）に従っているかを標準ライブラリだけで照合する。"""
 
 import argparse
-from dataclasses import dataclass
 import json
 import os
-from pathlib import Path
 import posixpath
 import re
 import sys
+from dataclasses import dataclass
+from pathlib import Path
 from urllib.parse import unquote
 
 TEMPLATE_VERSION = "1.0.0"
@@ -65,7 +65,9 @@ def read_json(path: Path, problems: list[Problem], root: Path) -> object | None:
             parse_constant=reject_constant,
         )
     except json.JSONDecodeError as error:
-        problems.append(Problem(shown, error.lineno, f"JSON として読めない: {error.msg}"))
+        problems.append(
+            Problem(shown, error.lineno, f"JSON として読めない: {error.msg}")
+        )
     except (OSError, UnicodeDecodeError, ValueError) as error:
         problems.append(Problem(shown, None, f"読めない: {error}"))
     return None
@@ -81,7 +83,11 @@ def load_template(path: Path, root: Path, problems: list[Problem]) -> dict | Non
         return None
     if value.get("version") != TEMPLATE_VERSION:
         problems.append(
-            Problem(shown, None, f"型の版が {TEMPLATE_VERSION} でない: {value.get('version')!r}")
+            Problem(
+                shown,
+                None,
+                f"型の版が {TEMPLATE_VERSION} でない: {value.get('version')!r}",
+            )
         )
         return None
     documents = value.get("documents")
@@ -93,7 +99,9 @@ def load_template(path: Path, root: Path, problems: list[Problem]) -> dict | Non
     }
     for key, kind in required.items():
         if not isinstance(value.get(key), kind):
-            problems.append(Problem(shown, None, f"型の正本のキー {key} がない、または型が違う"))
+            problems.append(
+                Problem(shown, None, f"型の正本のキー {key} がない、または型が違う")
+            )
             return None
     for key in ("readme", "schema", "migration_guide"):
         if not isinstance(documents.get(key), dict):
@@ -143,7 +151,9 @@ def required_documents(template: dict, config: dict) -> list[dict]:
                 "kind": "schema",
                 "en": schema["path"].replace("{prefix}", storage["schema_prefix"]),
                 "h1": {
-                    lang: schema["h1"][lang].replace("{en}", storage["en"]).replace("{ja}", storage["ja"])
+                    lang: schema["h1"][lang]
+                    .replace("{en}", storage["en"])
+                    .replace("{ja}", storage["ja"])
                     for lang in ("en", "ja")
                 },
                 "h2": schema["h2"],
@@ -177,7 +187,9 @@ def path_shape_error(value: str) -> str | None:
     return None
 
 
-def load_config(path: Path, root: Path, template: dict, problems: list[Problem]) -> dict | None:
+def load_config(
+    path: Path, root: Path, template: dict, problems: list[Problem]
+) -> dict | None:
     shown = relative(path, root)
 
     def report(message: str) -> None:
@@ -217,7 +229,9 @@ def load_config(path: Path, root: Path, template: dict, problems: list[Problem])
     storage_ids = value["storages"]
     known = {storage["id"] for storage in template["storages"]}
     kept_ids: list[str] = []
-    if not isinstance(storage_ids, list) or not all(isinstance(item, str) for item in storage_ids):
+    if not isinstance(storage_ids, list) or not all(
+        isinstance(item, str) for item in storage_ids
+    ):
         report("storages は文字列の並びにする")
         return None
     if not storage_ids:
@@ -246,11 +260,16 @@ def load_config(path: Path, root: Path, template: dict, problems: list[Problem])
             kept_extra.append(item)
 
     moved = value["moved"]
-    if not isinstance(moved, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in moved.items()):
+    if not isinstance(moved, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in moved.items()
+    ):
         report("moved は文字列から文字列への対応にする")
         return None
 
-    draft = {"package": package if isinstance(package, str) else "", "storages": kept_ids}
+    draft = {
+        "package": package if isinstance(package, str) else "",
+        "storages": kept_ids,
+    }
     required_paths = [doc["en"] for doc in required_documents(template, draft)]
     taken = set(required_paths)
     for item in kept_extra:
@@ -296,13 +315,21 @@ def read_document(file: Path, root: Path, problems: list[Problem]) -> str | None
     try:
         return read_text(file)
     except OSError as error:
-        problems.append(Problem(relative(file, root), None, f"文書を読めない: {error.strerror or error}"))
+        problems.append(
+            Problem(
+                relative(file, root), None, f"文書を読めない: {error.strerror or error}"
+            )
+        )
     except UnicodeDecodeError as error:
-        problems.append(Problem(relative(file, root), None, f"UTF-8 として読めない: {error.reason}"))
+        problems.append(
+            Problem(relative(file, root), None, f"UTF-8 として読めない: {error.reason}")
+        )
     return None
 
 
-def check_first_line(file: Path, english_name: str, template: dict, root: Path) -> list[Problem]:
+def check_first_line(
+    file: Path, english_name: str, template: dict, root: Path
+) -> list[Problem]:
     if not file.is_file():
         return []
     problems: list[Problem] = []
@@ -312,11 +339,19 @@ def check_first_line(file: Path, english_name: str, template: dict, root: Path) 
     first = text.split("\n")[0]
     expected = expected_first_line(template, english_name)
     if first != expected:
-        return [Problem(relative(file, root), 1, f"1 行目が決まった先頭の一行でない（期待: {expected}）")]
+        return [
+            Problem(
+                relative(file, root),
+                1,
+                f"1 行目が決まった先頭の一行でない（期待: {expected}）",
+            )
+        ]
     return []
 
 
-def parse_markdown(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[int, str]]]:
+def parse_markdown(
+    text: str,
+) -> tuple[list[tuple[int, int, str]], list[tuple[int, str]]]:
     """コードブロックの外の見出し [(行, レベル, 文字列)] とリンク [(行, 行き先)] を返す。"""
     headings: list[tuple[int, int, str]] = []
     links: list[tuple[int, str]] = []
@@ -325,7 +360,14 @@ def parse_markdown(text: str) -> tuple[list[tuple[int, int, str]], list[tuple[in
     for number, line in enumerate(text.replace("\r\n", "\n").split("\n"), start=1):
         if fence_char:
             unwrapped = line[CONTAINER_PREFIX.match(line).end() :]
-            closing = re.match(r"^(" + re.escape(fence_char) + r"{" + str(fence_length) + r",})[ \t]*$", unwrapped)
+            closing = re.match(
+                r"^("
+                + re.escape(fence_char)
+                + r"{"
+                + str(fence_length)
+                + r",})[ \t]*$",
+                unwrapped,
+            )
             if closing:
                 fence_char = ""
             continue
@@ -360,7 +402,9 @@ def heading_lists(headings: list[tuple[int, int, str]]) -> dict:
     return {"all": headings, "h1": h1s, "h2": h2s, "h3": h3s}
 
 
-def first_mismatch_line(actual: list[tuple[int, str]], expected: list[str], fallback: int | None) -> int | None:
+def first_mismatch_line(
+    actual: list[tuple[int, str]], expected: list[str], fallback: int | None
+) -> int | None:
     for index, expected_title in enumerate(expected):
         if index >= len(actual):
             return actual[-1][0] if actual else fallback
@@ -372,7 +416,12 @@ def first_mismatch_line(actual: list[tuple[int, str]], expected: list[str], fall
 
 
 def check_one_language(
-    shown: str, parsed: dict, h1: str, h2: list[str], storages_h2: str | None, storage_names: list[str] | None
+    shown: str,
+    parsed: dict,
+    h1: str,
+    h2: list[str],
+    storages_h2: str | None,
+    storage_names: list[str] | None,
 ) -> tuple[list[Problem], bool]:
     """1 つの言語の文書の見出しを照合する。H2 が型と一致したかも返す。"""
     problems: list[Problem] = []
@@ -386,14 +435,20 @@ def check_one_language(
     elif headings[0] is not h1s[0]:
         problems.append(Problem(shown, headings[0][0], "H1 が最初の見出しでない"))
     elif h1s[0][2] != h1:
-        problems.append(Problem(shown, h1s[0][0], f"H1 が型と違う（期待: {h1}、実際: {h1s[0][2]}）"))
+        problems.append(
+            Problem(shown, h1s[0][0], f"H1 が型と違う（期待: {h1}、実際: {h1s[0][2]}）")
+        )
 
     actual = parsed["h2"]
     h2_matches = [title for _, title in actual] == h2
     if not h2_matches:
         line = first_mismatch_line(actual, h2, first_line)
         problems.append(
-            Problem(shown, line, f"H2 が型と一致しない（期待: {', '.join(h2)}、実際: {', '.join(t for _, t in actual)}）")
+            Problem(
+                shown,
+                line,
+                f"H2 が型と一致しない（期待: {', '.join(h2)}、実際: {', '.join(t for _, t in actual)}）",
+            )
         )
     elif storages_h2 is not None and storage_names is not None:
         index = h2.index(storages_h2)
@@ -430,7 +485,9 @@ def check_headings(doc: dict, docs_root: Path, root: Path) -> list[Problem]:
         storages_h2 = None
         storage_names = None
         if doc["storages_h2"] is not None:
-            storages_h2 = next(entry[lang] for entry in doc["h2"] if entry["en"] == doc["storages_h2"])
+            storages_h2 = next(
+                entry[lang] for entry in doc["h2"] if entry["en"] == doc["storages_h2"]
+            )
             storage_names = [storage[lang] for storage in doc["storages"]]
         found, matched[lang] = check_one_language(
             shown[lang], lists, doc["h1"][lang], h2, storages_h2, storage_names
@@ -471,17 +528,23 @@ def check_links(file: Path, root: Path) -> list[Problem]:
         base = root if target.startswith("/") else file.parent
         resolved = Path(os.path.normpath(base / target.lstrip("/")))
         if relative(resolved, root).split("/")[0] == "..":
-            problems.append(Problem(shown, number, f"リンクがリポジトリの外を指している: {target}"))
+            problems.append(
+                Problem(shown, number, f"リンクがリポジトリの外を指している: {target}")
+            )
         elif not resolved.exists():
             problems.append(Problem(shown, number, f"リンクの行き先がない: {target}"))
     return problems
 
 
-def check_moved(old: str, new: str, docs_root: Path, template: dict, root: Path) -> list[Problem]:
+def check_moved(
+    old: str, new: str, docs_root: Path, template: dict, root: Path
+) -> list[Problem]:
     problems: list[Problem] = []
     directory = posixpath.dirname(old) or "."
     expected = {
-        old: template["moved"]["en"].replace("{link}", posixpath.relpath(new, directory)),
+        old: template["moved"]["en"].replace(
+            "{link}", posixpath.relpath(new, directory)
+        ),
         japanese_path(old): template["moved"]["ja"]
         .replace("{first_line}", expected_first_line(template, posixpath.basename(old)))
         .replace("{link}", posixpath.relpath(japanese_path(new), directory)),
@@ -505,16 +568,26 @@ def check_moved(old: str, new: str, docs_root: Path, template: dict, root: Path)
                     break
             else:
                 line = len(expected_lines)
-            problems.append(Problem(shown, line, "移ったことを示すファイルが決まった形でない、または新しいパスを指していない"))
+            problems.append(
+                Problem(
+                    shown,
+                    line,
+                    "移ったことを示すファイルが決まった形でない、または新しいパスを指していない",
+                )
+            )
     return problems
 
 
-def check_docs_directory(docs_root: Path, allowed: set[str], root: Path) -> list[Problem]:
+def check_docs_directory(
+    docs_root: Path, allowed: set[str], root: Path
+) -> list[Problem]:
     directory = docs_root / "docs"
     if not directory.is_dir():
         return []
     problems = []
-    for file in sorted(p for p in directory.iterdir() if p.is_file() and p.suffix == ".md"):
+    for file in sorted(
+        p for p in directory.iterdir() if p.is_file() and p.suffix == ".md"
+    ):
         if relative(file, docs_root) not in allowed:
             problems.append(
                 Problem(
@@ -545,18 +618,39 @@ def check(root: Path) -> tuple[list[Problem], int]:
     for english in extra:
         for path_text in (english, japanese_path(english)):
             if not (docs_root / path_text).is_file():
-                problems.append(Problem(relative(docs_root / path_text, root), None, "型の外の文書がない"))
+                problems.append(
+                    Problem(
+                        relative(docs_root / path_text, root),
+                        None,
+                        "型の外の文書がない",
+                    )
+                )
 
     moved = config["moved"]
     for old, new in moved.items():
         problems.extend(check_moved(old, new, docs_root, template, root))
 
     english_paths = [doc["en"] for doc in documents] + extra + list(moved)
-    all_paths = [path_text for english in english_paths for path_text in (english, japanese_path(english))]
+    all_paths = [
+        path_text
+        for english in english_paths
+        for path_text in (english, japanese_path(english))
+    ]
     for english in english_paths:
-        problems.extend(check_first_line(docs_root / japanese_path(english), posixpath.basename(english), template, root))
+        problems.extend(
+            check_first_line(
+                docs_root / japanese_path(english),
+                posixpath.basename(english),
+                template,
+                root,
+            )
+        )
 
-    existing = [docs_root / path_text for path_text in all_paths if (docs_root / path_text).is_file()]
+    existing = [
+        docs_root / path_text
+        for path_text in all_paths
+        if (docs_root / path_text).is_file()
+    ]
     for file in existing:
         problems.extend(check_links(file, root))
 
@@ -566,7 +660,12 @@ def check(root: Path) -> tuple[list[Problem], int]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="利用者向けの文書を型の正本と照合する")
-    parser.add_argument("--root", type=Path, default=Path("."), help="照合するリポジトリのルート（既定: カレントディレクトリ）")
+    parser.add_argument(
+        "--root",
+        type=Path,
+        default=Path("."),
+        help="照合するリポジトリのルート（既定: カレントディレクトリ）",
+    )
     args = parser.parse_args(argv)
     problems, count = check(args.root)
     if problems:
