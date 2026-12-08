@@ -269,7 +269,19 @@ The caller owns the `Bigtable` client and closes it. `envelopeLimitBytes` (17 to
 
 The default `PayloadSerializer.json()` handles JSON values only. A custom synchronous `PayloadSerializer<P>` implements `serialize(payload): Uint8Array` and `deserialize(bytes, manifest): P`. Serialize the payload alone and restore domain classes or brands in `deserialize`. See the [domain serializers](../examples/src/domain/user-account-serializers.ts) in the runnable examples.
 
-JavaScript time uses `Date` at millisecond precision; DynamoDB stores event epoch nanoseconds derived from the complete epoch millisecond value. Sub-millisecond precision is outside this API's representation.
+### Time precision
+
+`occurredAt` is a JavaScript `Date`, which holds milliseconds. Sub-millisecond digits are lost when you create the `Date`: `new Date("2026-10-05T00:00:00.123456789Z")` is `2026-10-05T00:00:00.123Z`. Every storage writes the time as epoch nanoseconds, `getTime()` multiplied by 1,000,000, so a time written through this library is always a whole number of milliseconds. Memory keeps the milliseconds in the process.
+
+When the library reads a time that another implementation wrote with nanoseconds, it rounds the value down to milliseconds, toward negative infinity: `-1` nanosecond is read as `1969-12-31T23:59:59.999Z`. The only exception is the lowest 0.776 milliseconds of the T-13 range, from -9223372036854775808 to -9223372036854000001 nanoseconds. Rounding these down would leave the range, so they are rounded up to `1677-09-21T00:12:43.146Z`, and an event read there can be written again unchanged. If you read events and persist them to another store, the rounded time becomes the stored value.
+
+The [common contract](https://github.com/j5ik2o/event-store-adapter/blob/main/docs/spec/core-contract.md) allows this rounding (T-3) only because JavaScript's `Date` cannot hold nanoseconds. The Rust, Java, Kotlin, Scala and Go implementations keep nanoseconds.
+
+When other implementations write to the same store, the library behaves the same, because ordering, optimistic locking and duplicate detection use `seqNr`, not the time. Your own code can see these differences:
+
+- Two events that occurred within the same millisecond have equal `occurredAt` values in TypeScript.
+- One event can show a different time in each language. For example, Go reads `2026-10-05T00:00:00.123456789Z` where TypeScript reads `2026-10-05T00:00:00.123Z`, so comparing envelopes across languages for equality fails.
+- A store that only this library writes is not affected, because every stored time is already a whole number of milliseconds.
 
 ## Retention
 
