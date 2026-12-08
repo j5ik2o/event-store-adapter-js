@@ -7,7 +7,7 @@ base を main に付け替えたときは head が変わらず、pull_request �
 ボットの本文の無いレビューも評価する。スレッドへの返信か、本文を省いて新しい指摘を付けた
 レビューかは、イベントの中身では区別できず、マージキューも無いので if で飛ばさない。
 直す前の定義、edited 欠落、本文の無いボットのレビューを飛ばす if を負の対照として再生する。
-PyYAML は使わない（CI の python3 に無いことがある）。
+YAML の解析には PyYAML を使い、ブロック形式の types / branches もそのまま読み取る。
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ import unittest
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
+
+import yaml
 
 WORKFLOW = (
     Path(__file__).resolve().parent.parent
@@ -129,23 +131,26 @@ class Expression:
         return result
 
     def conjunction(self):
-        result = self.unary()
+        result = self.equality()
         while self.peek() == "&&":
             self.take()
-            right = self.unary()
+            right = self.equality()
             result = right if truthy(result) else result
         return result
+
+    def equality(self):
+        left = self.unary()
+        while self.peek() in ("==", "!="):
+            op = self.take()[1]
+            equal = loose_equal(left, self.unary())
+            left = equal if op == "==" else not equal
+        return left
 
     def unary(self):
         if self.peek() == "!":
             self.take()
             return not truthy(self.unary())
-        left = self.primary()
-        if self.peek() in ("==", "!="):
-            op = self.take()[1]
-            equal = loose_equal(left, self.primary())
-            return equal if op == "==" else not equal
-        return left
+        return self.primary()
 
     def primary(self):
         kind, text = self.take()
@@ -179,48 +184,56 @@ def evaluate(expression: str, context: dict):
     return Expression(expression, context).value()
 
 
-def _parse_inline_list(raw: str) -> list[str]:
-    return [item.strip().strip("'\"") for item in raw.split(",") if item.strip()]
-
-
 def read_definition(text: str) -> WorkflowDefinition:
     """ワークフローの on: の購読（types / branches を含む）と、refresh ジョブの if を取り出す。"""
-    on_match = re.search(r"^on:\n((?:[ #].*\n|\n)*)", text, re.MULTILINE)
-    if on_match is None:
+    doc = yaml.safe_load(text)
+    if not isinstance(doc, dict):
+        raise ValueError("ワークフロー定義が YAML マッピングではない")
+    # YAML 1.1 では引用符なしの on: が bool の True として読み込まれる。
+    on_section = doc["on"] if "on" in doc else doc.get(True)
+    if on_section is None:
         raise ValueError("on: ブロックが見つからない")
-    on_block = on_match.group(1)
 
     triggers: dict[str, set[str] | None] = {}
     branches: dict[str, list[str]] = {}
-    current_event: str | None = None
-    for line in on_block.splitlines():
-        event_match = re.match(r"^  ([a-z_]+):", line)
-        if event_match:
-            current_event = event_match.group(1)
-            triggers[current_event] = None
-            continue
-        if current_event is None:
-            continue
-        types_match = re.match(r"^    types:\s*\[([^\]]*)\]", line)
-        if types_match:
-            triggers[current_event] = set(_parse_inline_list(types_match.group(1)))
-            continue
-        branches_match = re.match(r"^    branches:\s*\[([^\]]*)\]", line)
-        if branches_match:
-            branches[current_event] = _parse_inline_list(branches_match.group(1))
-
-    refresh_match = re.search(r"^  refresh:\n((?:    .*\n|\n)*)", text, re.MULTILINE)
-    if refresh_match is None:
-        raise ValueError("jobs.refresh が見つからない")
-    block = refresh_match.group(1)
-    folded = re.search(r"^    if: >-\n((?:      .*\n)+)", block, re.MULTILINE)
-    inline = re.search(r"^    if:\s*(.+)$", block, re.MULTILINE)
-    if folded:
-        job_if = " ".join(line.strip() for line in folded.group(1).splitlines())
-    elif inline:
-        job_if = inline.group(1).strip()
+    if isinstance(on_section, str):
+        triggers[on_section] = None
+    elif isinstance(on_section, list):
+        for event_name in on_section:
+            triggers[str(event_name)] = None
+    elif isinstance(on_section, dict):
+        for event_name, config in on_section.items():
+            event_key = str(event_name)
+            if not isinstance(config, dict):
+                triggers[event_key] = None
+                continue
+            raw_types = config.get("types")
+            if raw_types is None:
+                triggers[event_key] = None
+            elif isinstance(raw_types, str):
+                triggers[event_key] = {raw_types}
+            elif isinstance(raw_types, list):
+                triggers[event_key] = {str(item) for item in raw_types}
+            else:
+                raise ValueError(f"{event_key}.types の形式が不正: {raw_types!r}")
+            raw_branches = config.get("branches")
+            if isinstance(raw_branches, str):
+                branches[event_key] = [raw_branches]
+            elif isinstance(raw_branches, list):
+                branches[event_key] = [str(item) for item in raw_branches]
     else:
+        raise ValueError(f"on: ブロックの形式が不正: {on_section!r}")
+
+    jobs = doc.get("jobs")
+    if not isinstance(jobs, dict) or not isinstance(jobs.get("refresh"), dict):
+        raise ValueError("jobs.refresh が見つからない")
+    raw_if = jobs["refresh"].get("if")
+    if raw_if is None:
         job_if = "${{ true }}"
+    elif isinstance(raw_if, bool):
+        job_if = "true" if raw_if else "false"
+    else:
+        job_if = " ".join(str(raw_if).split())
     return WorkflowDefinition(triggers=triggers, branches=branches, job_if=job_if)
 
 
@@ -389,6 +402,78 @@ class ReviewThreadResolutionTriggersTest(unittest.TestCase):
                 "スレッドへの返信（本文の無いレビュー）: skipped（期待は evaluated）",
                 "ボットの本文が空のレビュー: skipped（期待は evaluated）",
             ],
+        )
+
+    def test_unary_not_binds_tighter_than_equality(self):
+        context = {
+            "github": {
+                "event_name": "pull_request_review",
+                "event": {"action": "edited"},
+            },
+            "inputs": {},
+        }
+        self.assertFalse(evaluate("!github.event_name == 'pull_request'", context))
+        self.assertTrue(evaluate("!(github.event_name == 'pull_request')", context))
+        self.assertTrue(evaluate("github.event_name != 'pull_request'", context))
+
+        definition = read_definition(WORKFLOW.read_text(encoding="utf-8"))
+        broken_precedence = WorkflowDefinition(
+            triggers=definition.triggers,
+            branches=definition.branches,
+            job_if=(
+                "${{ !github.event_name == 'pull_request'"
+                " || github.event.action != 'edited'"
+                " || github.event.changes.base }}"
+            ),
+        )
+        self.assertEqual(
+            outcome(
+                broken_precedence,
+                review("edited", CODERABBIT, "Actionable comments posted: 2"),
+            ),
+            "skipped",
+        )
+        self.assertEqual(
+            violations(broken_precedence),
+            ["ボットのレビューの編集: skipped（期待は evaluated）"],
+        )
+
+    def test_block_style_types_without_edited_rejects_retarget(self):
+        block_workflow = """\
+name: Review Thread Resolution
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+  pull_request_review:
+    types:
+      - submitted
+      - edited
+      - dismissed
+  schedule:
+    - cron: "17 18 * * *"
+  workflow_dispatch:
+jobs:
+  refresh:
+    uses: j5ik2o/ci/.github/workflows/review-thread-resolution.yml@v1
+"""
+        definition = read_definition(block_workflow)
+        self.assertEqual(definition.branches.get("pull_request"), ["main"])
+        self.assertEqual(
+            definition.triggers.get("pull_request"),
+            {"opened", "synchronize", "reopened"},
+        )
+        self.assertEqual(
+            outcome(definition, pr_event("edited", "j5ik2o", RETARGET)),
+            "no run",
+        )
+        self.assertEqual(
+            violations(definition),
+            ["base を main に付け替える: no run（期待は evaluated）"],
         )
 
 
