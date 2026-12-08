@@ -20,6 +20,62 @@ const isAborted = (cause: unknown): boolean =>
   "code" in cause &&
   cause.code === ABORTED;
 
+type PreviousTransaction = Readonly<{
+  transactionId: Uint8Array | string;
+  sessionId: string;
+}>;
+
+const hasTransactionId = (id: unknown): id is Uint8Array | string =>
+  (id instanceof Uint8Array && id.byteLength > 0) ||
+  (typeof id === "string" && id.length > 0);
+
+const cloneTransactionId = (id: Uint8Array | string): Uint8Array | string =>
+  typeof id === "string" ? id : id.slice();
+
+const sessionIdOf = (transaction: Transaction): string | undefined => {
+  const session = (transaction as { session?: { id?: unknown } }).session;
+  return typeof session?.id === "string" && session.id.length > 0
+    ? session.id
+    : undefined;
+};
+
+const applyPreviousTransaction = (
+  transaction: Transaction,
+  previous: PreviousTransaction | undefined,
+): PreviousTransaction | undefined => {
+  if (previous === undefined) return undefined;
+  const nextSessionId = sessionIdOf(transaction);
+  if (
+    nextSessionId === undefined ||
+    nextSessionId !== previous.sessionId ||
+    !hasTransactionId(previous.transactionId)
+  ) {
+    return undefined;
+  }
+  try {
+    transaction.multiplexedSessionPreviousTransactionId =
+      previous.transactionId;
+    return previous;
+  } catch {
+    return undefined;
+  }
+};
+
+const recordPreviousTransaction = (
+  transaction: Transaction,
+  previous: PreviousTransaction | undefined,
+): PreviousTransaction | undefined => {
+  const rawId = (transaction as { id?: unknown }).id;
+  const sessionId = sessionIdOf(transaction);
+  if (hasTransactionId(rawId) && sessionId !== undefined) {
+    return {
+      transactionId: cloneTransactionId(rawId),
+      sessionId,
+    };
+  }
+  return previous;
+};
+
 /**
  * SERIALIZABLE の読み書きトランザクションを試行ごとに取り直して実行する（SPN-1・SPN-7）。
  * ABORTED は retryLimit 回まで（初回は数えない）やり直し、超えたら保存先エラーにする。
@@ -32,6 +88,7 @@ export async function runSpannerReadWriteTransaction<T>(
   hooks?: Pick<SpannerEventStoreHooks, "beforeCommit" | "afterCommit">,
   clock: RetryClock = retryClock,
 ): Promise<Result<T, EventStoreError>> {
+  let previous: PreviousTransaction | undefined;
   for (let retries = 0; ; retries += 1) {
     let transaction: Transaction;
     try {
@@ -46,6 +103,7 @@ export async function runSpannerReadWriteTransaction<T>(
         EventStoreError.storage("transaction could not be started", cause),
       );
     }
+    previous = applyPreviousTransaction(transaction, previous);
     let committed = false;
     let abortedCause: unknown;
     try {
@@ -68,8 +126,9 @@ export async function runSpannerReadWriteTransaction<T>(
       }
       if (isAborted(cause)) {
         // 中断されたトランザクションを解放してから、次の試行を取り直す。
-        await rollback(transaction);
         abortedCause = cause;
+        previous = recordPreviousTransaction(transaction, previous);
+        await rollback(transaction);
       } else {
         await rollback(transaction);
         return Result.err(EventStoreError.storage("transaction failed", cause));

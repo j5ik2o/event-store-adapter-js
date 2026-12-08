@@ -420,3 +420,288 @@ test("a valid first long hint stops after cleanup without spending another attem
   expect(clock.random).not.toHaveBeenCalled();
   expect(clock.sleep).not.toHaveBeenCalled();
 });
+
+type SessionTx = {
+  id?: Uint8Array | string;
+  session?: { id?: unknown };
+  multiplexedSessionPreviousTransactionId?: Uint8Array | string;
+  commit: jest.Mock;
+  rollback: jest.Mock;
+  end: jest.Mock;
+};
+
+function fakeSessionDatabase(setup?: (tx: SessionTx, index: number) => void) {
+  const transactions: SessionTx[] = [];
+  const getTransaction = jest.fn(async (_options?: unknown) => {
+    const index = transactions.length;
+    const tx: SessionTx = {
+      session: { id: "s1" },
+      commit: jest.fn(async () => undefined),
+      rollback: jest.fn(async () => undefined),
+      end: jest.fn(),
+    };
+    setup?.(tx, index);
+    transactions.push(tx);
+    return [tx];
+  });
+  return {
+    database: { getTransaction } as never,
+    getTransaction,
+    transactions,
+  };
+}
+
+test("inherits cloned Uint8Array and string previous transaction ID on same session (S1)", async () => {
+  const clock = virtualClock();
+  const rawBytes = new Uint8Array([1, 2, 3]);
+  const { database, transactions } = fakeSessionDatabase((tx, i) => {
+    if (i === 0) tx.id = rawBytes;
+    if (i === 1) tx.id = "tx-string-2";
+  });
+  let calls = 0;
+  const result = await runSpannerReadWriteTransaction(
+    database,
+    3,
+    async (tx) => {
+      calls += 1;
+      if (calls === 1) throw aborted();
+      if (calls === 2) {
+        // Mutating the original buffer after attempt 1 must not corrupt the inherited copy.
+        rawBytes.fill(9);
+        expect(tx.multiplexedSessionPreviousTransactionId).toEqual(
+          new Uint8Array([1, 2, 3]),
+        );
+        expect(tx.multiplexedSessionPreviousTransactionId).not.toBe(rawBytes);
+        throw aborted();
+      }
+      expect(tx.multiplexedSessionPreviousTransactionId).toBe("tx-string-2");
+      return "done";
+    },
+    undefined,
+    clock,
+  );
+  expect(result).toEqual({ type: "ok", value: "done" });
+  expect(transactions).toHaveLength(3);
+  expect(
+    transactions[0].multiplexedSessionPreviousTransactionId,
+  ).toBeUndefined();
+});
+
+test("abandons inheritance when session changes, session ID is missing, or ID is empty (S2/N1)", async () => {
+  const clock = virtualClock();
+  // Session rotates s1 -> s2 -> s2
+  const rotated = fakeSessionDatabase((tx, i) => {
+    tx.session = { id: i === 0 ? "s1" : "s2" };
+    if (i === 0) tx.id = new Uint8Array([10]);
+  });
+  let rotatedCalls = 0;
+  const r1 = await runSpannerReadWriteTransaction(
+    rotated.database,
+    3,
+    async () => {
+      rotatedCalls += 1;
+      if (rotatedCalls <= 2) throw aborted();
+      return "ok";
+    },
+    undefined,
+    clock,
+  );
+  expect(r1).toEqual({ type: "ok", value: "ok" });
+  expect(
+    rotated.transactions[1].multiplexedSessionPreviousTransactionId,
+  ).toBeUndefined();
+  expect(
+    rotated.transactions[2].multiplexedSessionPreviousTransactionId,
+  ).toBeUndefined();
+
+  // Empty Uint8Array(0) and empty string are never recorded or applied
+  const emptyId = fakeSessionDatabase((tx, i) => {
+    if (i === 0) tx.id = new Uint8Array(0);
+    if (i === 1) tx.id = "";
+  });
+  let emptyCalls = 0;
+  const r2 = await runSpannerReadWriteTransaction(
+    emptyId.database,
+    3,
+    async () => {
+      emptyCalls += 1;
+      if (emptyCalls <= 2) throw aborted();
+      return "ok";
+    },
+    undefined,
+    clock,
+  );
+  expect(r2).toEqual({ type: "ok", value: "ok" });
+  expect(
+    emptyId.transactions[1].multiplexedSessionPreviousTransactionId,
+  ).toBeUndefined();
+  expect(
+    emptyId.transactions[2].multiplexedSessionPreviousTransactionId,
+  ).toBeUndefined();
+});
+
+test("keeps prior transaction ID when an intermediate retry aborts before obtaining a new ID (N1)", async () => {
+  const clock = virtualClock();
+  const { database, transactions } = fakeSessionDatabase((tx, i) => {
+    if (i === 0) tx.id = new Uint8Array([7, 8]);
+    // attempt 2 (index 1) has no id (e.g. inline begin ABORTED before metadata)
+  });
+  let calls = 0;
+  const result = await runSpannerReadWriteTransaction(
+    database,
+    3,
+    async () => {
+      calls += 1;
+      if (calls <= 2) throw aborted();
+      return "ok";
+    },
+    undefined,
+    clock,
+  );
+  expect(result).toEqual({ type: "ok", value: "ok" });
+  expect(transactions[1].multiplexedSessionPreviousTransactionId).toEqual(
+    new Uint8Array([7, 8]),
+  );
+  expect(transactions[2].multiplexedSessionPreviousTransactionId).toEqual(
+    new Uint8Array([7, 8]),
+  );
+});
+
+test("recovers safely when the next transaction object is frozen (N3)", async () => {
+  const clock = virtualClock();
+  const { database, transactions } = fakeSessionDatabase((tx, i) => {
+    if (i === 0) tx.id = "tx-1";
+    if (i === 1) Object.freeze(tx);
+  });
+  let calls = 0;
+  const result = await runSpannerReadWriteTransaction(
+    database,
+    2,
+    async () => {
+      calls += 1;
+      if (calls === 1) throw aborted();
+      return "ok";
+    },
+    undefined,
+    clock,
+  );
+  expect(result).toEqual({ type: "ok", value: "ok" });
+  expect(
+    transactions[1].multiplexedSessionPreviousTransactionId,
+  ).toBeUndefined();
+});
+
+test("records previous ID before rollback and preserves rollback-reject and end-throw precedence (S3)", async () => {
+  const clock = virtualClock();
+  const order: string[] = [];
+  const tx0Id = new Uint8Array([4, 5]);
+  const { database, transactions } = fakeSessionDatabase((tx, i) => {
+    if (i === 0) {
+      tx.id = tx0Id;
+      tx.rollback.mockImplementation(async () => {
+        order.push("rollback");
+        // Clear id during rollback to prove recording happened before rollback.
+        tx.id = undefined;
+        throw new Error("rollback failed");
+      });
+      tx.end.mockImplementation(() => {
+        order.push("end");
+      });
+    }
+    if (i === 1) {
+      tx.end.mockImplementation(() => {
+        order.push("end2");
+      });
+    }
+  });
+  let calls = 0;
+  const result = await runSpannerReadWriteTransaction(
+    database,
+    2,
+    async () => {
+      calls += 1;
+      order.push(`body${calls}`);
+      if (calls === 1) throw aborted();
+      return "ok";
+    },
+    undefined,
+    clock,
+  );
+  expect(result).toEqual({ type: "ok", value: "ok" });
+  expect(order).toEqual(["body1", "rollback", "end", "body2", "end2"]);
+  expect(transactions[1].multiplexedSessionPreviousTransactionId).toEqual(
+    new Uint8Array([4, 5]),
+  );
+
+  // end() throw still takes precedence over ABORTED and stops before waiting.
+  const endBoom = new Error("end failed");
+  const endCase = fakeSessionDatabase((tx) => {
+    tx.id = "tx-end-boom";
+    tx.end.mockImplementation(() => {
+      throw endBoom;
+    });
+  });
+  const endClock = virtualClock();
+  await expect(
+    runSpannerReadWriteTransaction(
+      endCase.database,
+      2,
+      async () => {
+        throw aborted();
+      },
+      undefined,
+      endClock,
+    ),
+  ).rejects.toBe(endBoom);
+  expect(endClock.sleep).not.toHaveBeenCalled();
+});
+
+test("beforeCommit ABORTED retries with inherited ID; afterCommit ABORTED returns unknown without retry (S4)", async () => {
+  const clock = virtualClock();
+  const beforeCase = fakeSessionDatabase((tx, i) => {
+    if (i === 0) tx.id = "tx-before-1";
+  });
+  let beforeCalls = 0;
+  const rBefore = await runSpannerReadWriteTransaction(
+    beforeCase.database,
+    2,
+    async () => "ok",
+    {
+      beforeCommit: async () => {
+        beforeCalls += 1;
+        if (beforeCalls === 1) throw aborted();
+      },
+    },
+    clock,
+  );
+  expect(rBefore).toEqual({ type: "ok", value: "ok" });
+  expect(beforeCalls).toBe(2);
+  expect(
+    beforeCase.transactions[1].multiplexedSessionPreviousTransactionId,
+  ).toBe("tx-before-1");
+
+  const afterClock = virtualClock();
+  const afterCase = fakeSessionDatabase((tx) => {
+    tx.id = "tx-after-1";
+  });
+  const rAfter = await runSpannerReadWriteTransaction(
+    afterCase.database,
+    2,
+    async () => "ok",
+    {
+      afterCommit: async () => {
+        throw aborted();
+      },
+    },
+    afterClock,
+  );
+  expect(rAfter).toMatchObject({
+    type: "err",
+    error: {
+      type: "storage-error",
+      message: expect.stringContaining("unknown"),
+    },
+  });
+  expect(afterCase.getTransaction).toHaveBeenCalledTimes(1);
+  expect(afterClock.sleep).not.toHaveBeenCalled();
+});
