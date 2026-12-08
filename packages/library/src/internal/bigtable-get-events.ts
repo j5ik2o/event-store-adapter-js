@@ -20,10 +20,9 @@ import {
   aggregatePrefixOf,
   type BigtableStoreResources,
 } from "./bigtable-store-resources";
+import { occurredAtFromEpochNanos } from "./occurred-at-validation";
 import { validateSeqNr } from "./seq-nr-validation";
 import { validateAggregateId } from "./validated-event-store";
-
-const NANOS_PER_MILLI = BigInt(1000000);
 
 export function createBigtableGetEvents<PE, PS>(
   resources: BigtableStoreResources<PE, PS>,
@@ -104,11 +103,6 @@ function restore<PE>(
     unknown
   >["settings"]["eventSerializer"],
 ): Result<EventEnvelope<PE>, EventStoreError> {
-  // ナノ秒からミリ秒へは切り捨てる（負の値は負の無限大方向）。
-  const nanos = fields.occurredAtNs;
-  const millis =
-    nanos / NANOS_PER_MILLI -
-    (nanos % NANOS_PER_MILLI < BigInt(0) ? BigInt(1) : BigInt(0));
   try {
     const payload = serializer.deserialize(
       new Uint8Array(fields.payload),
@@ -118,7 +112,7 @@ function restore<PE>(
       Object.freeze({
         aggregateId,
         seqNr: fields.seqNr,
-        occurredAt: new Date(Number(millis)),
+        occurredAt: occurredAtFromEpochNanos(fields.occurredAtNs),
         manifest: fields.manifest,
         payload,
       }),

@@ -1,4 +1,5 @@
 import type { AggregateId } from "../aggregate-id";
+import { EventStore } from "../event-store";
 import { spannerAggregateKey } from "./spanner-aggregate-key";
 import { validateSpannerEventStoreInput } from "./spanner-event-store-input-validation";
 import { createSpannerGetEvents } from "./spanner-get-events";
@@ -92,6 +93,23 @@ describe("getEventsByIdSinceSeqNr with corrupt or unexpected rows", () => {
     expect(await read({ head: [head()], journal: [journal(1)] })).toMatchObject(
       storageError,
     );
+  });
+
+  test("an event read from the lowest occurred_at_ns can be written to another store as it is (T-13)", async () => {
+    const result = await read({
+      head: [head({ seq_nr: int(1) })],
+      journal: [
+        journal(1, { occurred_at_ns: { value: "-9223372036854775808" } }),
+      ],
+    });
+    if (result.type !== "ok") throw new Error(JSON.stringify(result.error));
+    const memory = EventStore.createMemory();
+    if (memory.type !== "ok") throw new Error(memory.error.message);
+    expect(await memory.value.persistEvent(result.value[0])).toEqual({
+      type: "ok",
+      value: undefined,
+    });
+    expect(result.value[0].occurredAt.getTime()).toBe(-9223372036854);
   });
 
   test("floors a negative occurred_at_ns toward negative infinity", async () => {

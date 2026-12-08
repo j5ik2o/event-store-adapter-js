@@ -1,3 +1,4 @@
+import { EventStore } from "../event-store";
 import { PayloadSerializer } from "../payload-serializer";
 import {
   encodeEventEnvelope,
@@ -77,6 +78,33 @@ describe("getEventsByIdSinceSeqNr", () => {
     const get = createBigtableGetEvents(resourcesOf([]));
     expect((await get({ typeName: "A-B", value: "1" }, 1)).type).toBe("err");
     expect((await get(id, -1)).type).toBe("err");
+  });
+
+  test("an event read from the lowest nanoseconds can be written to another store as it is (T-13)", async () => {
+    const get = createBigtableGetEvents(
+      resourcesOf([
+        [
+          rowResponse(prefix, [
+            ["head", "seq_nr", formatHeadSeqNr(1)],
+            [
+              "head",
+              "last_event",
+              eventOf(1, { ns: BigInt("-9223372036854775808") }),
+            ],
+            ["head", "has_snapshot", "0"],
+          ]),
+        ],
+      ]),
+    );
+    const read = await get(id, 1);
+    if (read.type !== "ok") throw new Error(JSON.stringify(read.error));
+    const memory = EventStore.createMemory();
+    if (memory.type !== "ok") throw new Error(memory.error.message);
+    expect(await memory.value.persistEvent(read.value[0])).toEqual({
+      type: "ok",
+      value: undefined,
+    });
+    expect(read.value[0].occurredAt.getTime()).toBe(-9223372036854);
   });
 
   test("reads the journal range and the head event, flooring negative nanoseconds", async () => {

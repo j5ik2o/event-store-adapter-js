@@ -5,8 +5,8 @@ import { EventStoreError } from "../event-store-error";
 import type { PayloadSerializer } from "../payload-serializer";
 import { Result } from "../result";
 import { dynamoDBStoredInteger } from "./dynamodb-stored-integer";
+import { occurredAtFromEpochNanos } from "./occurred-at-validation";
 
-const NANOS_PER_MILLI = BigInt(1000000);
 const MIN_NANOS = BigInt("-9223372036854775808");
 const MAX_NANOS = BigInt("9223372036854775807");
 
@@ -39,16 +39,13 @@ export function restoreDynamoDBEventEnvelope<P>(
       EventStoreError.storage("invalid journal manifest or payload"),
     );
 
-  const millis =
-    nanos.value / NANOS_PER_MILLI -
-    (nanos.value % NANOS_PER_MILLI < BigInt(0) ? BigInt(1) : BigInt(0));
   try {
     const payload = serializer.deserialize(new Uint8Array(bytes), manifest);
     return Result.ok(
       Object.freeze({
         aggregateId,
         seqNr: Number(seqNr.value),
-        occurredAt: new Date(Number(millis)),
+        occurredAt: occurredAtFromEpochNanos(nanos.value),
         manifest,
         payload,
       }),
