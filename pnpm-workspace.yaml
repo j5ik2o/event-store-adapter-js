@@ -17,7 +17,8 @@ minimumReleaseAgeExclude:
   - "protobufjs"
 overrides:
   "cross-spawn@^7.0.0": "^7.1.2"
-  "glob@^13.0.0": "^13.0.7"
+  "glob@^10.0.0": "^14.0.7"
+  "glob@^13.0.0": "^14.0.7"
   "glob@^14.0.0": "^14.0.7"
   "minimatch@^11.0.0": "^11.0.10"
   "tar@^7.0.0": "^8.0.2"
