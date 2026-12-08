@@ -5,6 +5,7 @@ const path = require("node:path");
 const { createRequire } = require("node:module");
 const { execFileSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
+const { Readable } = require("node:stream");
 
 const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, "../package.json")));
 const peerRange = manifest.peerDependencies["@google-cloud/spanner"];
@@ -156,13 +157,135 @@ const modulePaths = (modules) => [...modules.adapter, modules.sdk.path, modules.
       }
       const longFirst = makeCause([encode({ seconds: 61 }), encode({ nanos: 1 })]);
       assert.equal(decideRetryWait(longFirst, 1, () => { throw Error("random"); }).kind, "stop");
-      for (const file of modulePaths(modules)) {
+
+      // S5(a): Verify product sessionIdOf/previous inheritance path and ADR-0009 order.
+      {
+        const order = [];
+        const seen = [];
+        let acquired = 0;
+        const database = {
+          getTransaction: async () => {
+            acquired += 1;
+            order.push("get");
+            const tx = {
+              id: acquired === 1 ? new Uint8Array([11, 22]) : undefined,
+              session: { id: "s1" },
+              commit: async () => order.push("commit"),
+              rollback: async () => order.push("rollback"),
+              end: () => order.push("end"),
+            };
+            seen.push(tx);
+            return [tx];
+          },
+        };
+        let now = 0;
+        const cause = makeCause([encode({ nanos: 1 })]);
+        const result = await run(
+          database,
+          1,
+          async () => {
+            order.push("body");
+            if (acquired === 1) throw cause;
+            return "done";
+          },
+          { afterCommit: async () => order.push("after") },
+          { now: () => now, random: () => 0, sleep: async (ms) => { order.push("sleep"); now += ms; } },
+        );
+        assert.deepEqual(result, { type: "ok", value: "done" });
+        assert.deepEqual(order, ["get", "body", "rollback", "end", "sleep", "get", "body", "commit", "after", "end"]);
+        assert.equal(seen[0].multiplexedSessionPreviousTransactionId, undefined);
+        assert.deepEqual(seen[1].multiplexedSessionPreviousTransactionId, new Uint8Array([11, 22]));
+      }
+
+      // S5(b): Verify real isolated SDK Transaction + Database.prototype.getTransaction wire behavior.
+      const sdkDir = path.dirname(modules.sdk.path);
+      const txModulePath = path.join(sdkDir, "transaction.js");
+      const dbModulePath = path.join(sdkDir, "database.js");
+      loadWithin(isolated, modules.sdk.path);
+      const { Transaction } = loadWithin(isolated, txModulePath);
+      const { Database } = loadWithin(isolated, dbModulePath);
+      const runWireCase = async ({ isMux, sessionIds }) => {
+        const wirePrevIds = [];
+        let attempt = 0;
+        const fakeDb = Object.create(Database.prototype);
+        fakeDb.formattedName_ = "projects/p/instances/i/databases/d";
+        fakeDb.isMuxEnabledForRW_ = isMux;
+        fakeDb.queryOptions_ = undefined;
+        fakeDb._traceConfig = {};
+        fakeDb._observabilityOptions = undefined;
+        fakeDb.commonHeaders_ = {};
+        fakeDb._nthRequest = { increment: () => 1 };
+        fakeDb.parent = { parent: { routeToLeaderEnabled: false, clients_: new Map(), defaultTransactionOptions: {} } };
+        const makeSession = (sid) => {
+          const session = {
+            id: sid,
+            formattedName_: `projects/p/instances/i/databases/d/sessions/${sid}`,
+            parent: fakeDb,
+            commonHeaders_: {},
+            request(config, cb) {
+              if (config.method === "commit" && attempt === 1) return cb(makeCause([encode({ nanos: 1 })]));
+              return cb(null, {});
+            },
+            requestStream(config) {
+              const raw = config.reqOpts.transaction?.begin?.readWrite?.multiplexedSessionPreviousTransactionId;
+              wirePrevIds.push(raw ? Buffer.from(raw).toString() : null);
+              const stream = new Readable({ objectMode: true, read() {} });
+              const current = attempt;
+              setImmediate(() => {
+                stream.push({ metadata: { rowType: { fields: [] }, transaction: { id: Buffer.from(`tx-${current}`) } }, values: [] });
+                stream.push(null);
+              });
+              return stream;
+            },
+            transaction(queryOptions) {
+              return new Transaction(session, {}, queryOptions);
+            },
+          };
+          return session;
+        };
+        fakeDb.sessionFactory_ = {
+          getSessionForReadWrite(cb) {
+            attempt += 1;
+            const session = makeSession(sessionIds[Math.min(attempt - 1, sessionIds.length - 1)]);
+            cb(null, session, new Transaction(session));
+          },
+          getSession(cb) {
+            return this.getSessionForReadWrite(cb);
+          },
+          release() {},
+        };
+        const rawGetTx = Database.prototype.getTransaction;
+        fakeDb.getTransaction = (opts) => new Promise((resolve, reject) => {
+          rawGetTx.call(fakeDb, opts, (err, tx) => (err ? reject(err) : resolve([tx])));
+        });
+        let now = 0;
+        const result = await run(
+          fakeDb,
+          1,
+          async (tx) => {
+            await tx.run({ sql: "SELECT 1" });
+            return "ok";
+          },
+          undefined,
+          { now: () => now, random: () => 0, sleep: async (ms) => { now += ms; } },
+        );
+        assert.deepEqual(result, { type: "ok", value: "ok" });
+        return wirePrevIds;
+      };
+      const wireMuxSame = await runWireCase({ isMux: true, sessionIds: ["s1", "s1"] });
+      const wireMuxRotated = await runWireCase({ isMux: true, sessionIds: ["s1", "s2"] });
+      const wireFlagFalse = await runWireCase({ isMux: false, sessionIds: ["s1", "s1"] });
+      assert.deepEqual(wireMuxSame, [null, "tx-1"]);
+      assert.deepEqual(wireMuxRotated, [null, null]);
+      assert.deepEqual(wireFlagFalse, version === "9.1.0" ? [null, "tx-1"] : [null, null]);
+
+      for (const file of [...modulePaths(modules), txModulePath, dbModulePath]) {
         assertWithin(isolated, file);
         assert.ok(require.cache[file], `${file} was not loaded`);
       }
       assert.equal(modules.sdk.version, version);
       assert.equal(modules.protobufjs.version, protobufjsVersion);
-      console.log(JSON.stringify({ version, role, peerRange, node: process.version, modules, lockfileSha256: createHash("sha256").update(fs.readFileSync(path.join(root, "package-lock.json"))).digest("hex"), descriptorSha256: createHash("sha256").update(fs.readFileSync(descriptorPath)).digest("hex"), cases, firstValid: "PASS", entry: "PASS" }));
+      console.log(JSON.stringify({ version, role, peerRange, node: process.version, modules, lockfileSha256: createHash("sha256").update(fs.readFileSync(path.join(root, "package-lock.json"))).digest("hex"), descriptorSha256: createHash("sha256").update(fs.readFileSync(descriptorPath)).digest("hex"), cases, firstValid: "PASS", entry: "PASS", wireMuxSame, wireMuxRotated, wireFlagFalse }));
     } finally {
       fs.rmSync(root, { recursive: true });
     }
