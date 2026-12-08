@@ -1,4 +1,5 @@
 import type { AttributeValue } from "@aws-sdk/client-dynamodb";
+import { EventStore } from "../event-store";
 import { PayloadSerializer } from "../payload-serializer";
 import { restoreDynamoDBEventEnvelope } from "./dynamodb-event-envelope-restore";
 
@@ -102,13 +103,13 @@ test.each(["1.0", "10e-1"])(
 );
 
 test.each([
-  ["-9223372036854775808", -9223372036855],
+  ["-9223372036854775808", -9223372036854],
   ["9223372036854775807", 9223372036854],
   ["-1", -1],
   ["-1000001", -2],
   ["0e-100", 0],
   ["1.23e8", 123],
-])("restores nanos %s with the native Date floor %i", (raw, millis) => {
+])("restores nanos %s as Date(%i)", (raw, millis) => {
   const result = restoreDynamoDBEventEnvelope(
     item({
       occurred_at: { N: raw.toString() },
@@ -169,4 +170,20 @@ test("retains the dedicated deserializer cause with Serialization classification
   });
   if (result.type !== "err") throw new Error("expected restoration failure");
   expect(result.error.cause).toBe(cause);
+});
+
+test("an event restored from the lowest nanoseconds can be written to another store as it is (T-13)", async () => {
+  const restored = restoreDynamoDBEventEnvelope(
+    item({ occurred_at: { N: "-9223372036854775808" } }),
+    aggregateId,
+    PayloadSerializer.json(),
+  );
+  if (restored.type !== "ok") throw new Error(JSON.stringify(restored.error));
+  const memory = EventStore.createMemory();
+  if (memory.type !== "ok") throw new Error(memory.error.message);
+  expect(await memory.value.persistEvent(restored.value)).toEqual({
+    type: "ok",
+    value: undefined,
+  });
+  expect(restored.value.occurredAt.getTime()).toBe(-9223372036854);
 });

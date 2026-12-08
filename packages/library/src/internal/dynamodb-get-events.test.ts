@@ -665,7 +665,7 @@ describe("getEventsByIdSinceSeqNr through the configured internal entry with Dyn
   );
 
   test.each<[string, number]>([
-    ["-9223372036854775808", -9223372036855],
+    ["-9223372036854775808", -9223372036854],
     ["9223372036854775807", 9223372036854],
     ["-1", -1],
   ])(
