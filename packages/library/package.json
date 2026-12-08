@@ -65,6 +65,7 @@
   "scripts": {
     "build": "rimraf ./dist && tsc && node ./scripts/remove-test-artifacts.mjs && node ./scripts/build-esm.mjs",
     "test": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --no-cache",
+    "test:quint-mbt": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --no-cache --config ./jest.quint-mbt.config.ts --runInBand",
     "coverage": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --no-cache --coverage",
     "lint": "biome check src/",
     "fmt": "biome format src/",

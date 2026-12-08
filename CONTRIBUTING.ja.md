@@ -47,6 +47,7 @@ pnpm install --frozen-lockfile
 | `package-tests` | `pnpm run test:packages` |
 | `release-checks` | `python3 tools/conformance/manifest.py verify`、`.github/workflows/ci.yml` に記載された固定の SHA-256 値との `sha256sum -c`、`python3 tools/user-docs/check.py`、`python3 -m unittest discover -s .github/tests -v` (`pip install -r .github/tests/requirements.txt` が必要)、`actionlint` (`go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12` で導入) |
 | `release-model` | `bash .github/quint/run-quint.sh ci` (Quint 0.32.0 が必要。`.github/quint/README.md` を参照) |
+| `quint-mbt` | `pnpm run test:quint-mbt` (Quint ITF トレースを Memory・SQLite の `EventStore` で再生。Quint 0.32.0 が必要) |
 
 ルートのその他のスクリプト: `pnpm run test` はライブラリの試験を実行し、`pnpm run fmt` と `pnpm run fix` は Biome でライブラリのソースを整形・修正します。
 
