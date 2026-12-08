@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// js（#1161）の決まった手順の経路。release_path_test.qnt（rs の 4c461fc の写し）は変えず、js の分はこのファイルに置く。
+// js（#1161）の決まった手順の経路。release_path_test.qnt（rs の f3273c4d の写し）は変えず、js の分はこのファイルに置く。
 // 実行: quint test release_path_js_test.qnt --main=jsPathsTest
 
 // js：npm は受け付け＝公開。公開のあとの確認は別のジョブ（confirm）。GitHub のリリースは確認のあと（RELEASE_AFTER_CONFIRM）。
@@ -13,40 +13,47 @@ module jsPathsTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 10, MAX_DELAY = 12,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = true, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).* from "./release_path"
 
   // 版上げの PR（PR 0）をマージして、コミット 2（版 2）にタグを打つ
   action taggedRelease: bool =
     init.then(openReleasePR(2)).then(mergePR(0, 0)).then(tagJob(2))
 
-  // 遅れ 9 刻み（540秒）：9回目の確認で見え、上限（10回）の前に確かめ終わる → リリース
+  // 遅れ 9 刻み（540秒）：1回目の確認が t0（0）、10回目の確認が t0 + 9（9）で見え、上限（10回）ちょうどで確かめ終わる → リリース
   run jsDelayWithinTheWaitTest =
     taggedRelease
       .then(publishJobAt(2, false, 0, 9))
-      .then(8.reps(_ => confirmPoll(2)))
+      .then(9.reps(_ => confirmPoll(2)))
       .expect(s.published.contains(2) and s.confirm.get(2).status == Waiting)
       .then(confirmPoll(2))
       .expect(s.confirm.get(2).status == Confirmed and timeoutOnlyBeyondBudget)
       .then(githubRelease(2))
       .expect(s.releases.contains(2) and s.publishOrder == [2] and safety)
 
+  // 公開のジョブが成功し（jobOk）、最初の confirmPoll より前で確認が待ちのあいだは、リリースを作らない（I17・rs#382）
+  run jsJobOkBeforeFirstPollRefusedTest =
+    taggedRelease
+      .then(publishJobAt(2, false, 0, 9))
+      .expect(s.jobOk.contains(2) and s.confirm.get(2).status == Waiting)
+      .then(githubRelease(2).fail())
+
   // 公開のジョブが成功し（jobOk）、確認がまだ待ちのあいだは、リリースを作らない（I17）
   run jsReleaseBeforeConfirmRefusedTest =
     taggedRelease
       .then(publishJobAt(2, false, 0, 9))
-      .then(8.reps(_ => confirmPoll(2)))
+      .then(9.reps(_ => confirmPoll(2)))
       .expect(s.jobOk.contains(2) and s.confirm.get(2).status == Waiting)
       .then(githubRelease(2).fail())
 
-  // 遅れ 12 刻みが上限（10回）を超える → 時間切れ → 確認だけを再実行 → 見える → リリース。公開は1回だけ
+  // 遅れ 12 刻みが上限（10回、t0..t0+9）を超える → 時間切れ → 確認だけを再実行（t0+9..t0+12）→ 見える → リリース。公開は1回だけ
   run jsTimeoutThenRerunConfirmTest =
     taggedRelease
       .then(publishJobAt(2, false, 0, 12))
       .then(10.reps(_ => confirmPoll(2)))
       .expect(s.confirm.get(2).status == TimedOut and s.published.contains(2) and timeoutOnlyBeyondBudget and safety)
       .then(rerunConfirm(2))
-      .then(confirmPoll(2))
+      .then(3.reps(_ => confirmPoll(2)))
       .expect(s.confirm.get(2).status == Waiting)
       .then(confirmPoll(2))
       .expect(s.confirm.get(2).status == Confirmed)
@@ -62,14 +69,15 @@ module jsPathsTest {
       .then(githubRelease(2).fail())
 
   // 公開のあとでジョブが落ち（failAfterSubmit）、再実行の事前の確認が遅れで版を「無い」と読んで公開を試みる。npm が断るので
-  // 二度目の公開は起きない（試みは duplicateAttempts に数え、公開は publishOrder に1回だけ）。断られたジョブは失敗で終わる
+  // 二度目の公開は起きない（試みは duplicateAttempts に数え、公開は publishOrder に1回だけ）。TARGET_REFUSES_REPUBLISH = true により
+  // failAfterSubmit = false でも重複拒否でジョブが失敗（publishFailed）し、jobOk は立たず publishedReleaseRecoverable が保たれる
   run jsRepublishRefusedTest =
     taggedRelease
       .then(publishJobAt(2, true, 0, 9))
       .expect(s.published.contains(2) and s.publishFailed.contains(2) and not(s.jobOk.contains(2)))
       .then(rerunPublishJob(2))
-      .then(publishJobAt(2, true, 0, 9))
-      .expect(s.publishOrder == [2] and s.duplicateAttempts == 1 and s.publishFailed.contains(2) and publishedMonotonic)
+      .then(publishJobAt(2, false, 0, 9))
+      .expect(s.publishOrder == [2] and s.duplicateAttempts == 1 and s.publishFailed.contains(2) and not(s.jobOk.contains(2)) and publishedMonotonic and publishedReleaseRecoverable)
 
   // 2つの版を続けて出す
   run jsTwoReleasesTest =

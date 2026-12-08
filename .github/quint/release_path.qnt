@@ -63,6 +63,7 @@ module release_path {
   const RELEASE_AFTER_CONFIRM: bool   // rs（R6）：GitHub のリリースは、公開後の確認（sparse index が版を返す）が通ってから作る。
   const PRECHECK_ACCEPTED_LATEST: bool // rs（R6）：事前の確認の「最大の版」は、受理済みの版のすべてから（crates.io の API）。false は公開先に見える版だけ（遅れがある。Maven Central）
                                       // false は Central の形（PUBLISHED を読んで公開のジョブが成功すれば作る。反映の時間切れでは止めない）
+  const TARGET_REFUSES_REPUBLISH: bool // rs#382：公開先（npm など）が同じ版の再公開を拒否して公開のジョブを失敗させる。true なら重複 submit で publishFailed に記録する
 
   // ---------------------------------------------------------------- 型
   type Commit = {
@@ -288,10 +289,13 @@ module release_path {
       delayOf: r.delayOf.put(v, delay),
     }
 
-  // 公開先へ出す。処理中・公開済みの版は拒否され、二度目の試みとして数える
+  // 公開先へ出す。処理中・公開済みの版は拒否され、二度目の試みとして数える。
+  // TARGET_REFUSES_REPUBLISH が true なら、重複拒否で公開のジョブが失敗したことも publishFailed に記録する（LEGACY・TAG_IS_PUBLISH は除く）
   pure def submit(r0: Repo, v: int, delay: int): Repo =
     val r = { ...r0, uploadsWhileUnknown: r0.uploadsWhileUnknown + (if (r0.unknown.keys().size() > 0) 1 else 0) }
-    if (inFlightOrDone(r, v)) { ...r, duplicateAttempts: r.duplicateAttempts + 1 }
+    if (inFlightOrDone(r, v))
+      { ...r, duplicateAttempts: r.duplicateAttempts + 1,
+        publishFailed: if (TARGET_REFUSES_REPUBLISH and not(LEGACY.contains(v)) and not(TAG_IS_PUBLISH)) r.publishFailed.union(Set(v)) else r.publishFailed }
     else {
       val started = { ...r, confirm: r.confirm.put(v, { status: Waiting, attempts: 0, statusAttempts: 0, whileProcessing: false, lastPoll: -1 }) }
       if (ASYNC_PORTAL) { ...started, deploy: started.deploy.put(v, Processing) }
@@ -446,6 +450,7 @@ module release_path {
                unknown: if (UNKNOWN_DETECTED) pending.unknown.put(v, false) else pending.unknown,
                everUnknown: if (UNKNOWN_DETECTED) pending.everUnknown.union(Set(v)) else pending.everUnknown }
       else {
+        val dup = inFlightOrDone(pending, v)
         val r = submit(pending, v, d)
         if (crash == 2)
           // ID を残す前に落ちたので、公開のあとの確認は始まらない（人が ID を入れて再実行が通ってから。#862 の CodeRabbit の指摘）
@@ -462,7 +467,9 @@ module release_path {
             s' = { ...rec, publishFailed: rec.publishFailed.union(Set(v)),
                    confirm: rec.confirm.keys().exclude(Set(v)).mapBy(x => rec.confirm.get(x)),
                    jobFailedAfterSubmit: rec.jobFailedAfterSubmit.union(Set(v)) }
-          else s' = rec
+          else
+            // 受け付け＝公開（ASYNC_PORTAL = false）では、重複拒否でなく正常終了した時点で公開のジョブが成功（jobOk）になる（rs#382）
+            s' = { ...rec, jobOk: if (not(ASYNC_PORTAL) and not(dup)) rec.jobOk.union(Set(v)) else rec.jobOk }
         }
       }
     } else
@@ -511,17 +518,19 @@ module release_path {
     ASYNC_PORTAL,
     deployOf(s, v) == Processing,
     if (ok) s' = becomePublished(s, v, d)
-    else s' = { ...s, deploy: s.deploy.put(v, Failed), failedOnce: s.failedOnce.union(Set(v)),
-                publishFailed: if (LEGACY.contains(v)) s.publishFailed else s.publishFailed.union(Set(v)) },
+    // 待機中のジョブは confirmPoll が FAILED を読んだ時点で publishFailed に入れる（rs#382）。
+    // 送信直後に失敗済みのジョブ（failAfterSubmit / crash==2 / waitTimedOut）は既に publishFailed 等に入っている
+    else s' = { ...s, deploy: s.deploy.put(v, Failed), failedOnce: s.failedOnce.union(Set(v)) },
   }
 
-  // 11. 公開後の確認：1回ごとに時計が1進む。FAILED を読んだらすぐ失敗。上限まで返らなければ時間切れ
+  // 11. 公開後の確認：1 回目は今の時刻（t0）で照会し、未反映・処理中のまま次の回へ進むときだけ時計を 1 進める
+  //     （k 回目の照会は t0 + (k - 1)。実装の sleep の位置に合わせる：rs#386）。FAILED を読んだらすぐ失敗。上限まで返らなければ時間切れ
   action confirmPoll(v: int): bool = all {
     s.confirm.keys().contains(v),
     val st = s.confirm.get(v)
     all {
       st.status == Waiting,
-      val now = s.clock + 1
+      val now = s.clock
       val d = deployOf(s, v)
       val seen = d == Published and s.visibleAt.get(v) <= now
       val polled =
@@ -537,16 +546,22 @@ module release_path {
       val waitTimedOut = d == Processing and st.statusAttempts + 1 >= CONFIRM_ATTEMPTS
       // 待ちの手順が PUBLISHED を読むと、公開のジョブは成功で終わる
       val jobOk = if (d == Published) s.jobOk.union(Set(v)) else s.jobOk
+      // 待ちの手順が FAILED を読むと、公開のジョブが失敗で終わり再実行可能になる（LEGACY は除く。rs#382）
+      val failedRead = d == Failed and not(LEGACY.contains(v))
+      // 次の照会へ待つ（sleep する）ときだけ時計を 1 進める
+      val nextClock = if (polled.status == Waiting and not(waitTimedOut)) now + 1 else now
       if (waitTimedOut and not(LEGACY.contains(v)))
-        s' = { ...s, clock: now, confirm: s.confirm.keys().exclude(Set(v)).mapBy(x => s.confirm.get(x)),
+        s' = { ...s, clock: nextClock, confirm: s.confirm.keys().exclude(Set(v)).mapBy(x => s.confirm.get(x)),
                publishFailed: s.publishFailed.union(Set(v)) }
       else if (waitTimedOut)
         // 移行前の版（LEGACY）は新しい公開のジョブ（resumePublishJob）を持たない。
         // publishFailed に入れず（portalResolveAt の FAILED の枝と揃える。入れると古い publish.yml が二重に出しうる：rs#385）、
         // confirm を whileProcessing の TimedOut として残す（scala#937）。回復は rerunConfirm で待ちに戻すか、FAILED 後の publishLegacy
-        s' = { ...s, clock: now,
+        s' = { ...s, clock: nextClock,
                confirm: s.confirm.put(v, { ...polled, status: TimedOut, whileProcessing: true, lastPoll: now }) }
-      else s' = { ...s, clock: now, jobOk: jobOk, confirm: s.confirm.put(v, { ...polled, lastPoll: now }) },
+      else s' = { ...s, clock: nextClock, jobOk: jobOk,
+                  publishFailed: if (failedRead) s.publishFailed.union(Set(v)) else s.publishFailed,
+                  confirm: s.confirm.put(v, { ...polled, lastPoll: now }) },
     },
   }
 
@@ -731,6 +746,7 @@ module release_path {
     val v = latestTag(s)
     (s.tagOrder.indices().exists(i => s.tagOrder[i] == v) and not(s.published.contains(v)) and not(TAG_IS_PUBLISH))
       implies (s.publishPending.contains(v) or anyProcessing(s)
+               or (s.confirm.keys().contains(v) and s.confirm.get(v).status == Waiting)
                or ((s.publishFailed.contains(v) or (RERUN_CANCELLED and s.publishSkipped.contains(v))) and publishGate(s, v))
                // R2b：ID の無い試み、drop した ID があれば、人が変数に行を足すと進む（supplyId、markNone）
                or s.unknown.keys().size() > 0 or s.stale.size() > 0 or s.noneConflict.size() > 0)
@@ -854,7 +870,7 @@ module java {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -866,7 +882,7 @@ module javaReleasesOnly {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 2, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -879,7 +895,7 @@ module kotlin {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -891,7 +907,7 @@ module kotlinNoManual {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -903,7 +919,7 @@ module kotlinReleasesOnly {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -917,7 +933,7 @@ module scala {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -929,7 +945,7 @@ module scalaNoManual {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -941,7 +957,7 @@ module scalaReleasesOnly {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -955,7 +971,7 @@ module rs {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = true,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -967,7 +983,7 @@ module rsNoManual {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = true,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -979,7 +995,7 @@ module rsReleasesOnly {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = true,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -992,7 +1008,7 @@ module go {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 7,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -1006,7 +1022,7 @@ module kotlinNoRequired {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
   ).*
 }
 
@@ -1018,7 +1034,7 @@ module scalaNoRequired {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
   ).*
 }
 
@@ -1030,7 +1046,7 @@ module goManualTags {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
   ).*
 }
 
@@ -1042,7 +1058,7 @@ module jsBefore1161 {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 6, MAX_DELAY = 18,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).*
 }
 
@@ -1054,7 +1070,7 @@ module wholeRerun {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = true, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = true, MAX_COMMITS = 4
   ).*
 }
 
@@ -1066,7 +1082,7 @@ module noDeploymentCheck {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = false,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).*
 }
 
@@ -1079,7 +1095,7 @@ module rsNoPrecheck {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 3,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).*
 }
 
@@ -1092,7 +1108,7 @@ module rsNoLatestTagCheck {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = false, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = true,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1104,7 +1120,7 @@ module rsVisibleLatest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1117,7 +1133,7 @@ module rsNoLatestCheck {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = false, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1129,7 +1145,7 @@ module rsShortConfirm {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = true,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).*
 }
 
@@ -1141,7 +1157,7 @@ module rsReleaseNotGated {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 3,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = true,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).*
 }
 
@@ -1156,7 +1172,7 @@ module javaR2aOnly {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = false, OLD_PUBLISH = true, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -1168,7 +1184,7 @@ module javaR2aPushesTags {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = true, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
   ).*
 }
 
@@ -1180,7 +1196,7 @@ module scalaBeforeR5 {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = false, TAG_PUSH_ENABLED = false, OLD_PUBLISH = true, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -1192,7 +1208,7 @@ module scalaOldBumpLive {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = false, TAG_PUSH_ENABLED = false, OLD_PUBLISH = true, OLD_BUMP = true, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 5
   ).*
 }
 
@@ -1204,7 +1220,7 @@ module noOtherDeploymentCheck {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = false,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1219,7 +1235,7 @@ module javaR2b {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 6,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).*
 }
 
@@ -1231,7 +1247,7 @@ module javaR2bReleasesOnly {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1243,7 +1259,7 @@ module stepRecordDropped {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = false, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1255,7 +1271,7 @@ module unknownIgnored {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = false, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1268,7 +1284,7 @@ module noneSkipsQuery {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = true, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1283,7 +1299,7 @@ module noLatestTagCheck {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = false, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }
 
@@ -1296,6 +1312,6 @@ module cancelledLeftAlone {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 2,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true,
-    RERUN_CANCELLED = false, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    RERUN_CANCELLED = false, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false, TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).*
 }

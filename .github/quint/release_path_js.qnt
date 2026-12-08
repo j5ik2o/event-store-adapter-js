@@ -1,5 +1,5 @@
 // -*- mode: Bluespec; -*-
-// js（#1161）の instance。release_path.qnt は j5ik2o/event-store-adapter-rs の 4c461fc のものを一字一句そのまま写し、
+// js（#1161）の instance。release_path.qnt は j5ik2o/event-store-adapter-rs の f3273c4d のものを一字一句そのまま写し、
 // js の分はこのファイルに置く（写したファイルは sha256 で照合できる。README）。
 //
 // 時間の1刻みは60秒（確認の1回を60秒と数える）。jsBefore1161（release_path.qnt）は10秒刻みで、刻みが違う。
@@ -23,7 +23,7 @@ module js {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 10, MAX_DELAY = 9,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = true, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).* from "./release_path"
 }
 
@@ -36,7 +36,7 @@ module jsShortConfirm {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 10, MAX_DELAY = 12,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = true, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).* from "./release_path"
 }
 
@@ -50,19 +50,20 @@ module jsReleaseNotGated {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 10, MAX_DELAY = 9,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = true, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).* from "./release_path"
 }
 
 // js で、事前の確認が遅れで公開済みの版を「無い」と見落とす形（PRECHECK_SEES_DEPLOYMENTS = false）。公開のあとでジョブが
-// 落ち（failAfterSubmit）、再実行の事前の確認が見落とすと、公開を試みる。npm はその再公開を断る。モデルでは submit が、
-// 処理中・公開済みの版を出さずに duplicateAttempts に数える形が、その拒否にあたる。
+// 落ち（failAfterSubmit）、再実行の事前の確認が見落とすと、公開を試みる。npm はその再公開を断ってジョブを失敗させる。
+// モデルでは TARGET_REFUSES_REPUBLISH = true により、submit が処理中・公開済みの版を出さずに duplicateAttempts を数え、
+// publishFailed に記録して jobOk を立てない形が、その拒否にあたる（rs#401）。
 // - publishedMonotonic（同じ版は二度公開されない）に違反しない見込み
-// - noDuplicatePublish（I4：公開先の拒否に頼らない）は破れる見込み。見落とす経路が検査に入っていることを示す
-// safety の残りは、この形では確かめない。写しのモデルでは、断られた試みのあとジョブが成功のように終わり（失敗にならない）、
-// publishedReleaseRecoverable が破れる。実物では npm が断ってジョブが失敗し、再実行は npm_before が止める。回復は手の手順
-// （CONTRIBUTING の「release ジョブが publish かそのあとで失敗した」）。拒否でジョブが落ちる形を表すには、写しのモデルに
-// 定数が要る（上流の rs で足してから写す）
+// - publishedReleaseRecoverable（I8c：公開済みで未リリースの版は手順で回復できる）に違反しない見込み
+// - noDuplicatePublish（I4：公開先の拒否に頼らない）は破れる見込み（したがって noDuplicatePublish を含む safety 全体も破れる）。
+//   見落とす経路が検査に入っていることを示す（noDuplicatePublish 以外の safety 各不変条件は成立する）
+// 実物では npm が断ってジョブが失敗し、再実行は npm_before が止める。回復は手の手順（CONTRIBUTING の「release ジョブが
+// publish かそのあとで失敗した」）で、モデル外の扱いとする
 module jsPrecheckMisses {
   import release_path(
     VERSIONS = 1.to(3), INIT_VER = 1, INIT_PRE = false, INIT_TAG = 1, LEGACY = Set(), REQUIRED_PUBLISHED = Set(),
@@ -70,6 +71,6 @@ module jsPrecheckMisses {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 10, MAX_DELAY = 9,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
+    TARGET_REFUSES_REPUBLISH = true, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 4
   ).* from "./release_path"
 }

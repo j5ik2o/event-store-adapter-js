@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # release_path.qnt（rs の写し）・release_path_js.qnt（js の instance）および dynamodb_occ.qnt の検査を流す。
 # 使い方:
-#   bash .github/quint/run-quint.sh ci          CI 用：typecheck、quint test（jsPathsTest・confirmBoundaryTest および dynamodb_occ_test の全件）、
+#   bash .github/quint/run-quint.sh ci          CI 用：typecheck、quint test（jsPathsTest・confirmBoundaryTest・targetRefusesRepublishTest・
+#                                               targetAllowsRepublishBoundaryTest および dynamodb_occ_test の全件）、
 #                                               違反なしを期待する js（safety と neverTimesOutAfterPublished）・jsPrecheckMisses
-#                                               （publishedMonotonic）・dynamodb_occ 正インスタンス 5 件、違反を期待する負の変異インスタンス
-#                                               （release_path 5 件・dynamodb_occ 5 件）の quint run（500 サンプル）。ほかの言語のインスタンスの乱数の試行は full だけ
+#                                               （publishedMonotonic と publishedReleaseRecoverable）・dynamodb_occ 正インスタンス 5 件、
+#                                               違反を期待する負の変異インスタンス（release_path 5 件・dynamodb_occ 5 件）の quint run（500 サンプル）。
+#                                               ほかの言語のインスタンスの乱数の試行は full だけ
 #   bash .github/quint/run-quint.sh full [N]    全 instance を N サンプル（既定 3000）で流す。モデルを変えた PR で手元で流し、結果を PR に書く
 # 環境変数 QUINT：quint のコマンド（既定 quint）。CI は npx で版を固定して使う。
 set -euo pipefail
@@ -22,7 +24,7 @@ POSITIVE_ALL=(java:safety javaReleasesOnly:safety kotlin:safety kotlinNoManual:s
   scalaNoManual:safety scalaReleasesOnly:safety rs:safety rsNoManual:safety rsReleasesOnly:safety rsNoLatestTagCheck:safety
   rsVisibleLatest:safety go:safety javaR2aOnly:safety scalaBeforeR5:safety javaR2b:safety javaR2bReleasesOnly:safety
   java:neverTimesOutAfterPublished js:safety js:neverTimesOutAfterPublished
-  jsPrecheckMisses:publishedMonotonic)
+  jsPrecheckMisses:publishedMonotonic jsPrecheckMisses:publishedReleaseRecoverable)
 # 前提を外すと破れることを示す instance と、破れる不変条件
 NEGATIVE_ALL=(kotlinNoRequired:legacyBeforeNewer scalaNoRequired:legacyBeforeNewer goManualTags:publishedOnlyFromReleasePR
   jsBefore1161:neverTimesOutAfterPublished wholeRerun:noDuplicatePublish noDeploymentCheck:noDuplicatePublish
@@ -32,11 +34,13 @@ NEGATIVE_ALL=(kotlinNoRequired:legacyBeforeNewer scalaNoRequired:legacyBeforeNew
   cancelledLeftAlone:stopsAreRecoverable cancelledLeftAlone:untaggedReleaseRecoverable
   rsNoPrecheck:noDuplicatePublish rsNoLatestCheck:publishedMonotonic rsShortConfirm:neverTimesOutAfterPublished rsReleaseNotGated:releaseOnlyAfterConfirmed
   jsShortConfirm:neverTimesOutAfterPublished jsReleaseNotGated:releaseOnlyAfterConfirmed jsPrecheckMisses:noDuplicatePublish)
-POSITIVE_CI=(js:safety js:neverTimesOutAfterPublished jsPrecheckMisses:publishedMonotonic)
+POSITIVE_CI=(js:safety js:neverTimesOutAfterPublished jsPrecheckMisses:publishedMonotonic
+  jsPrecheckMisses:publishedReleaseRecoverable)
 NEGATIVE_CI=(jsBefore1161:neverTimesOutAfterPublished jsShortConfirm:neverTimesOutAfterPublished
   jsReleaseNotGated:releaseOnlyAfterConfirmed jsPrecheckMisses:noDuplicatePublish cancelledLeftAlone:stopsAreRecoverable)
 # 「ファイル:module」の組
-TESTS_CI=(release_path_js_test.qnt:jsPathsTest release_path_test.qnt:confirmBoundaryTest)
+TESTS_CI=(release_path_js_test.qnt:jsPathsTest release_path_test.qnt:confirmBoundaryTest
+  release_path_test.qnt:targetRefusesRepublishTest release_path_test.qnt:targetAllowsRepublishBoundaryTest)
 TESTS_ALL=("${TESTS_CI[@]}" release_path_test.qnt:rsPathsTest release_path_test.qnt:javaPathsTest
   release_path_test.qnt:kotlinPathsTest release_path_test.qnt:scalaPathsTest release_path_test.qnt:javaR2aOnlyTest
   release_path_test.qnt:javaR2bPathsTest release_path_test.qnt:tagRecoveryTest release_path_test.qnt:legacyTimeoutTest)
