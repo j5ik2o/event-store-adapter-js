@@ -71,6 +71,7 @@ jobs:
           bash "${GITHUB_WORKSPACE}"/.github/release-gate-inputs.sh "$RELEASE_SHA" "$GATE"
           python3 "${GITHUB_WORKSPACE}"/.github/release-gate.py check --mode publish --tag "$RELEASE_TAG" \
             --repository "$GITHUB_REPOSITORY" --sha "$RELEASE_SHA" --on-main "$(cat "${GATE}/on-main")" \
+            --parents "${GATE}/parents" \
             --parent-package "${GATE}/parent.json" --package "${GATE}/package.json" \
             --changed-files "${GATE}/changed-files" --pulls "${GATE}/pulls.json" \
             --remote-tags "${GATE}/remote-tags"

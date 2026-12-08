@@ -55,7 +55,9 @@ class ReleaseWorkflowShapeTest(unittest.TestCase):
     def test_both_gates_collect_the_same_inputs(self):
         for workflow, step_id in ((BUMP, 'trigger'), (RELEASE, 'release_gate')):
             with self.subTest(step=step_id):
-                self.assertIn('.github/release-gate-inputs.sh "$RELEASE_SHA" "$GATE"', run_body(workflow, step_id))
+                body = run_body(workflow, step_id)
+                self.assertIn('.github/release-gate-inputs.sh "$RELEASE_SHA" "$GATE"', body)
+                self.assertIn('--parents "${GATE}/parents"', body)
 
     def test_publish_is_guarded_on_both_sides(self):
         release = job(RELEASE, 'release')
