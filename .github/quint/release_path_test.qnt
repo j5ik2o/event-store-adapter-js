@@ -11,7 +11,7 @@ module javaPathsTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).* from "./release_path"
 
   // 版上げの PR（PR 0）をマージすると、コミット 2 ができる
@@ -85,10 +85,10 @@ module javaPathsTest {
       .then(tagJob(2))
       .then(publishJob(2, false))
       .then(portalResolve(2, false))
-      .expect(s.publishFailed.contains(2) and deployOf(s, 2) == Failed)
+      .expect(not(s.publishFailed.contains(2)) and deployOf(s, 2) == Failed and s.confirm.get(2).status == Waiting and safety)
       .expect(deployOf(s, 2) != Published)
       .then(confirmPoll(2))
-      .expect(s.confirm.get(2).status == Rejected)
+      .expect(s.confirm.get(2).status == Rejected and s.publishFailed.contains(2) and safety)
       .then(rerunPublishJob(2))
       .then(publishJob(2, false))
       .expect(deployOf(s, 2) == Processing)
@@ -104,15 +104,48 @@ module javaPathsTest {
       .then(tagJob(2))
       .then(publishJob(2, false))
       .then(portalResolve(2, false))
-      .expect(s.publishFailed.contains(2) and deployOf(s, 2) == Failed)
+      .expect(not(s.publishFailed.contains(2)) and deployOf(s, 2) == Failed and s.confirm.get(2).status == Waiting)
       .expect(deployOf(s, 2) != Published)
       .then(confirmPoll(2))
-      .expect(s.confirm.get(2).status == Rejected)
+      .expect(s.confirm.get(2).status == Rejected and s.publishFailed.contains(2))
       .then(rerunPublishJob(2))
       .then(publishJob(2, false))
       .expect(deployOf(s, 2) == Processing)
       .then(portalResolve(2, true))
       // 待ちの手順が PUBLISHED を読んで、公開のジョブが成功してから、リリースのジョブが動く
+      .then(githubRelease(2).fail())
+
+  // rs#382 (2) 負の対照：portalResolve(2, false) 直後は confirmPoll が FAILED を読む前なので再実行できないこと
+  run failedBeforeConfirmPollRerunRefusedTest =
+    mergedRelease(0)
+      .then(tagJob(2))
+      .then(publishJob(2, false))
+      .then(portalResolve(2, false))
+      .expect(deployOf(s, 2) == Failed and not(s.publishFailed.contains(2)) and s.confirm.get(2).status == Waiting)
+      .then(rerunPublishJob(2).fail())
+
+  // rs#382 (2) 境界：送信直後に失敗済み（failAfterSubmit = true）なら confirm は無く publishFailed が維持され、FAILED 後に即再実行できる
+  run failedAfterSubmitKeepsPublishFailedTest =
+    mergedRelease(0)
+      .then(tagJob(2))
+      .then(publishJob(2, true))
+      .expect(s.publishFailed.contains(2) and not(s.confirm.keys().contains(2)) and deployOf(s, 2) == Processing)
+      .then(portalResolve(2, false))
+      .expect(s.publishFailed.contains(2) and deployOf(s, 2) == Failed and safety)
+      .then(rerunPublishJob(2))
+      .then(publishJob(2, false))
+      .then(portalResolve(2, true))
+      .then(confirmPoll(2))
+      .then(githubRelease(2))
+      .expect(s.releases.contains(2) and s.duplicateAttempts == 0 and safety)
+
+  // rs#382 (3) 境界：Central（ASYNC_PORTAL = true）では confirmPoll が PUBLISHED を読むまで jobOk は立たない
+  run centralJobOkNotSetBeforeConfirmPollTest =
+    mergedRelease(0)
+      .then(tagJob(2))
+      .then(publishJob(2, false))
+      .then(portalResolve(2, true))
+      .expect(deployOf(s, 2) == Published and not(s.jobOk.contains(2)))
       .then(githubRelease(2).fail())
 
   // 公開の操作のあとでジョブが失敗 → 再実行しても、処理中の deployment があるので二度目は出さない → PUBLISHED
@@ -204,7 +237,7 @@ module kotlinPathsTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).* from "./release_path"
 
   // 5.2.0 が出るまで、新しい版のタグは関門で止まる。5.2.0 が出たあと、タグのジョブの再実行で続ける
@@ -284,7 +317,7 @@ module scalaPathsTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).* from "./release_path"
 
   // 5.2.0 が出るまで、新しい版のタグは関門で止まる。5.2.0 が出たあと、タグのジョブの再実行で続ける
@@ -363,7 +396,7 @@ module javaR2aOnlyTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = false, OLD_PUBLISH = true, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).* from "./release_path"
 
   run dryRunTagTest =
@@ -383,7 +416,7 @@ module javaR2bPathsTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).* from "./release_path"
 
   action tagged2: bool = init.then(openReleasePR(2)).then(mergePR(0, 0)).then(tagJob(2))
@@ -521,11 +554,12 @@ module javaR2bPathsTest {
       .then(portalResolve(3, true))
       .expect(s.publishOrder == [2, 3] and s.duplicateAttempts == 0 and safety)
 
-  // FAILED → Portal で drop → 照会が失敗して止まる → 人が none を入れる → 公開し直す
+  // FAILED → 確認が FAILED を読む → Portal で drop → 照会が失敗して止まる → 人が none を入れる → 公開し直す
   run droppedFailedTest =
     tagged2
       .then(publishJobAt(2, false, 0, 0))
       .then(portalResolve(2, false))
+      .then(confirmPoll(2))
       .then(dropDeployment(2))
       .then(rerunPublishJob(2))
       .then(publishJobAt(2, false, 0, 0))
@@ -536,12 +570,13 @@ module javaR2bPathsTest {
       .then(portalResolve(2, true))
       .expect(s.published.contains(2) and s.duplicateAttempts == 0 and safety)
 
-  // #863：版 2 が FAILED → 版 3 のタグの公開のジョブが待っているところに、版 2 の再実行があとから着いて置き換える
+  // #863：版 2 が FAILED（確認が FAILED を読んで失敗）→ 版 3 のタグの公開のジョブが待っているところに、版 2 の再実行があとから着いて置き換える
   // → 版 2 の再実行は「最新のタグでない」で止まる（公開しない）→ 版 3 の取り消された run を再実行する → 版 3 が出る
   run rerunReplacesLatestTest =
     tagged2
       .then(publishJobAt(2, false, 0, 0))
       .then(portalResolve(2, false))
+      .then(confirmPoll(2))
       .then(openReleasePR(3))
       .then(mergePR(1, 0))
       .then(tagJob(3))
@@ -564,28 +599,51 @@ module confirmBoundaryTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 3,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).* from "./release_path"
 
   action published2(delay: int): bool =
     init.then(openReleasePR(2)).then(mergePR(0, 0)).then(tagJob(2)).then(publishJobAt(2, false, 0, delay))
 
-  // 最後（2 回目）の確認と同時に返し始める：確認できる（時間切れにしない）
+  // 1 回目（t0）の確認と同時に返し始める：1 回目で確認できる
+  run visibleAtTheFirstPollTest =
+    published2(0)
+      .then(confirmPoll(2))
+      .expect(s.confirm.get(2).status == Confirmed
+              and s.confirm.get(2).attempts == 1
+              and s.confirm.get(2).lastPoll == 0
+              and timeoutOnlyBeyondBudget and safety)
+
+  // 最後（2 回目、t0 + 1）の確認と同時に返し始める：1 回目は未反映、2 回目で確認できる（時間切れにしない）
   run visibleAtTheLastPollTest =
+    published2(1)
+      .then(confirmPoll(2))
+      .expect(s.confirm.get(2).status == Waiting and s.confirm.get(2).lastPoll == 0)
+      .then(confirmPoll(2))
+      .expect(s.confirm.get(2).status == Confirmed
+              and s.confirm.get(2).attempts == 2
+              and s.confirm.get(2).lastPoll == 1
+              and timeoutOnlyBeyondBudget and safety)
+
+  // 最後の確認のあと（t0 + 2）で返し始める：時間切れ。確認だけを再実行すれば確認できる（公開はしない）
+  run visibleAfterTheLastPollTest =
     published2(2)
       .then(confirmPoll(2))
       .then(confirmPoll(2))
-      .expect(s.confirm.get(2).status == Confirmed and timeoutOnlyBeyondBudget and safety)
-
-  // 最後の確認のあとで返し始める：時間切れ。確認だけを再実行すれば確認できる（公開はしない）
-  run visibleAfterTheLastPollTest =
-    published2(3)
-      .then(confirmPoll(2))
-      .then(confirmPoll(2))
-      .expect(s.confirm.get(2).status == TimedOut and timeoutOnlyBeyondBudget and safety)
+      .expect(s.confirm.get(2).status == TimedOut
+              and s.confirm.get(2).lastPoll == 1
+              and timeoutOnlyBeyondBudget and safety)
       .then(rerunConfirm(2))
       .then(confirmPoll(2))
+      .then(confirmPoll(2))
       .expect(s.confirm.get(2).status == Confirmed and s.duplicateAttempts == 0 and safety)
+
+  // rs#382 (3) 負の対照：RELEASE_AFTER_CONFIRM = false・ASYNC_PORTAL = false では最初の confirmPoll 前でも githubRelease できる
+  run releaseBeforeFirstPollWhenUngatedTest =
+    published2(2)
+      .expect(s.published.contains(2) and s.jobOk.contains(2) and s.confirm.get(2).status == Waiting)
+      .then(githubRelease(2))
+      .expect(s.releases.contains(2) and not(releaseOnlyAfterConfirmed))
 }
 
 // #863（設計の部分レビュー F2）：タグのジョブが置き換えられたあと、版を変えない PR がマージされても（先頭でなくなっても）、
@@ -597,7 +655,7 @@ module tagRecoveryTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 6, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true,
-    RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false, TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).* from "./release_path"
 
   // 版 2 のタグのジョブが空振りで失敗 → 版 3 をマージ → 版 2 の再実行が版 3 のタグのジョブを置き換える →
@@ -635,7 +693,7 @@ module rsPathsTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 3,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true, RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = true,
-    RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
   ).* from "./release_path"
 
   // 版上げの PR（PR 0）をマージして、コミット 2（版 2 = 5.2.1）にタグを打つ
@@ -662,14 +720,29 @@ module rsPathsTest {
       .expect(s.published.contains(2) and s.jobOk.contains(2) and s.confirm.get(2).status == Waiting)
       .then(githubRelease(2).fail())
 
-  // index の遅れ（3）が確認の上限（2）を超える → 時間切れ → 確認だけを再実行 → 見える → リリース。公開は1回だけ
+  // rs#382 (3) 正例・境界：受け付け＝公開では最初の confirmPoll 前でも公開ジョブ正常終了時に jobOk が立つが、I17 によりリリースは拒まれる
+  run rsJobOkBeforeFirstPollRefusedTest =
+    taggedRelease
+      .then(publishJobAt(2, false, 0, 2))
+      .expect(s.published.contains(2) and s.jobOk.contains(2) and s.confirm.get(2).status == Waiting and safety)
+      .then(githubRelease(2).fail())
+
+  // rs#382 (3) 境界：failAfterSubmit = true で公開ジョブが失敗した場合は jobOk が立たない
+  run rsFailAfterSubmitNoJobOkTest =
+    taggedRelease
+      .then(publishJobAt(2, true, 0, 0))
+      .expect(s.published.contains(2) and not(s.jobOk.contains(2)) and s.publishFailed.contains(2) and safety)
+      .then(githubRelease(2).fail())
+
+  // index の遅れ（2）が確認の上限（2 回、t0..t0+1）を超える → 時間切れ → 確認だけを再実行 → 見える → リリース。公開は1回だけ
   run rsIndexTimeoutThenRerunConfirmTest =
     taggedRelease
-      .then(publishJobAt(2, false, 0, 3))
+      .then(publishJobAt(2, false, 0, 2))
       .then(confirmPoll(2))
       .then(confirmPoll(2))
       .expect(s.confirm.get(2).status == TimedOut and s.published.contains(2) and safety)
       .then(rerunConfirm(2))
+      .then(confirmPoll(2))
       .then(confirmPoll(2))
       .expect(s.confirm.get(2).status == Confirmed)
       .then(githubRelease(2))
@@ -678,7 +751,7 @@ module rsPathsTest {
   // rsIndexTimeoutThenRerunConfirmTest の途中（時間切れ）で、リリースを作らない
   run rsIndexTimeoutRefused1Test =
     taggedRelease
-      .then(publishJobAt(2, false, 0, 3))
+      .then(publishJobAt(2, false, 0, 2))
       .then(confirmPoll(2))
       .then(confirmPoll(2))
       .expect(s.confirm.get(2).status == TimedOut)
@@ -733,7 +806,7 @@ module legacyTimeoutTest {
     LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 8, MAX_DELAY = 0,
     NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
     RECORD_VIEW = true, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true,
-    RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
+    RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = false, PRECHECK_ACCEPTED_LATEST = false, TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 7
   ).* from "./release_path"
 
   // scala#937 の stuckTest の経路：8 回の確認で時間切れになっても confirm が残り、遅れて PUBLISHED になったあと
@@ -752,6 +825,7 @@ module legacyTimeoutTest {
       .then(portalResolveAt(1, true, 1))
       .expect(deployOf(s, 1) == Published and not(isVisible(s, 1)) and not(requiredPublished(s)) and safety)
       .then(rerunConfirm(1))
+      .then(confirmPoll(1))
       .then(confirmPoll(1))
       .expect(s.confirm.get(1).status == Confirmed
               and isVisible(s, 1)
@@ -782,6 +856,7 @@ module legacyTimeoutTest {
       .then(publishLegacy(1))
       .then(portalResolveAt(1, true, 1))
       .then(confirmPoll(1))
+      .then(confirmPoll(1))
       .expect(s.confirm.get(1).status == Confirmed
               and isVisible(s, 1)
               and requiredPublished(s)
@@ -796,6 +871,7 @@ module legacyTimeoutTest {
       .then(portalResolveAt(1, true, 1))
       .then(rerunConfirm(1))
       .then(confirmPoll(1))
+      .then(confirmPoll(1))
       .expect(requiredPublished(s) and safety)
       .then(openReleasePR(2))
       .then(mergePR(0, 0))
@@ -803,4 +879,78 @@ module legacyTimeoutTest {
       .then(publishJobAt(2, false, 0, 0))
       .then(portalResolveAt(2, true, 0))
       .expect(s.publishOrder == [1, 2] and s.duplicateAttempts == 0 and safety)
+}
+
+// rs#382 (1)：TARGET_REFUSES_REPUBLISH = true のとき、重複 submit は publishFailed に記録され jobOk は立たず、publishedReleaseRecoverable が保たれる
+module targetRefusesRepublishTest {
+  import release_path(
+    VERSIONS = 1.to(3), INIT_VER = 1, INIT_PRE = false, INIT_TAG = 1, LEGACY = Set(), REQUIRED_PUBLISHED = Set(),
+    TAG_IS_PUBLISH = false, ASYNC_PORTAL = false, PRECHECK_SEES_DEPLOYMENTS = false, MANUAL_TAGS = false, OTHER_PRS = false,
+    LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 3,
+    NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
+    RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true,
+    RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
+    TARGET_REFUSES_REPUBLISH = true, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+  ).* from "./release_path"
+
+  run duplicateSubmitRecordsPublishFailedTest =
+    init
+      .then(openReleasePR(2))
+      .then(mergePR(0, 0))
+      .then(tagJob(2))
+      .then(publishJobAt(2, true, 0, 2))
+      .then(rerunPublishJob(2))
+      .then(publishJobAt(2, false, 0, 2))
+      .expect(s.duplicateAttempts == 1
+              and s.publishFailed.contains(2)
+              and not(s.jobOk.contains(2))
+              and publishedReleaseRecoverable)
+      .then(rerunPublishJob(2))
+      .then(resumePublishJob(2))
+      .then(confirmPoll(2))
+      .then(confirmPoll(2))
+      .then(rerunConfirm(2))
+      .then(confirmPoll(2))
+      .then(confirmPoll(2))
+      .expect(s.confirm.get(2).status == Confirmed)
+      .then(githubRelease(2))
+      .expect(s.releases.contains(2) and publishedReleaseRecoverable)
+
+  // 重複 submit で拒否された直後は jobOk が立たず、githubRelease も動かない
+  run duplicateSubmitNoReleaseTest =
+    init
+      .then(openReleasePR(2))
+      .then(mergePR(0, 0))
+      .then(tagJob(2))
+      .then(publishJobAt(2, true, 0, 2))
+      .then(rerunPublishJob(2))
+      .then(publishJobAt(2, false, 0, 2))
+      .expect(s.duplicateAttempts == 1 and s.publishFailed.contains(2) and not(s.jobOk.contains(2)))
+      .then(githubRelease(2).fail())
+}
+
+// rs#382 (1) 境界：TARGET_REFUSES_REPUBLISH = false では従来どおり重複 submit を publishFailed に入れない
+module targetAllowsRepublishBoundaryTest {
+  import release_path(
+    VERSIONS = 1.to(3), INIT_VER = 1, INIT_PRE = false, INIT_TAG = 1, LEGACY = Set(), REQUIRED_PUBLISHED = Set(),
+    TAG_IS_PUBLISH = false, ASYNC_PORTAL = false, PRECHECK_SEES_DEPLOYMENTS = false, MANUAL_TAGS = false, OTHER_PRS = false,
+    LOOKUP_ATTEMPTS = 5, MAX_ASSOC_DELAY = 0, CONFIRM_ATTEMPTS = 2, MAX_DELAY = 3,
+    NEW_PATH = true, TAG_PUSH_ENABLED = true, OLD_PUBLISH = false, OLD_BUMP = false, PRECHECK_SEES_OTHER_DEPLOYMENTS = true,
+    RECORD_VIEW = false, UNKNOWN_DETECTED = true, UNKNOWN_STOPS = true, NONE_SKIPS_QUERY = false, PRECHECK_LATEST_TAG = true,
+    RERUN_CANCELLED = true, RELEASE_AFTER_CONFIRM = true, PRECHECK_ACCEPTED_LATEST = false,
+    TARGET_REFUSES_REPUBLISH = false, RERUN_WHOLE_PUBLISH = false, MAX_COMMITS = 6
+  ).* from "./release_path"
+
+  run duplicateSubmitLegacyBehaviorTest =
+    init
+      .then(openReleasePR(2))
+      .then(mergePR(0, 0))
+      .then(tagJob(2))
+      .then(publishJobAt(2, true, 0, 2))
+      .then(rerunPublishJob(2))
+      .then(publishJobAt(2, false, 0, 2))
+      .expect(s.duplicateAttempts == 1
+              and not(s.publishFailed.contains(2))
+              and not(s.jobOk.contains(2))
+              and not(publishedReleaseRecoverable))
 }
