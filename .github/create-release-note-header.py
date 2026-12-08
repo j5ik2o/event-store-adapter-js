@@ -19,10 +19,9 @@ next_version = next_tag.replace("v", "")
 utc_now = datetime.now(timezone.utc)
 today = utc_now.strftime("%Y-%m-%d")
 
-header=f"""
+header = f"""
 ### [{next_version}]({compare_url}) ({today})
 
 """
 
 print(header)
-

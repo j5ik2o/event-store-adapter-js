@@ -6,6 +6,7 @@
   git log "$PREV..$NEXT" --no-merges --format='%H%x1f%s%x1f%b%x1e' \
     | python3 create-release-note-body.py "$SERVER_URL" "$REPOSITORY"
 """
+
 import re
 import sys
 

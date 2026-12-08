@@ -6,9 +6,6 @@
     "ai-slop",
     "security"
   ],
-  "missingToolsAllowed": {
-    "ruff": "ルートに Python プロジェクト/設定がなく ruff を導入していないため、format と lint が ruff を欠いて報告します。"
-  },
   "accepted": [
     {
       "reason": "ツール向けスクリプト（リリース補助・版番号計算など、リポジトリの実行物ではない補助コード）に残る console 出力と装飾的なコメント。既存の補助スクリプトの書き方をそのまま受け入れます。",
@@ -181,17 +178,6 @@
           "rule": "security/vulnerable-dependency",
           "file": "package.json",
           "message": "minimatch (moderate) — minimatch has potential denial of service via globparts amplification (2 advisories)"
-        }
-      ]
-    },
-    {
-      "reason": "scripts/aislop-check-bootstrap.mjs は j5ik2o/ci の aislop-check-v6 の aislop/bootstrap.mjs の写しで、正本のピンの SHA-256 で中身を固定している（編集しないと決めている）。v3 の写しは 400 行以下だったが、v4〜v6 の変更で 510 行になった。ここでは分けられないため、理由付きで受け入れる。ci の側で bootstrap を小さくするか検査から外したら、このエントリを削除する。解消は https://github.com/j5ik2o/takt-dash/issues/476 で追跡し、issue が閉じたらこのエントリを削除する。",
-      "findings": [
-        {
-          "engine": "code-quality",
-          "rule": "complexity/file-too-large",
-          "file": "scripts/aislop-check-bootstrap.mjs",
-          "message": "File too large (limit: 400, flagged above 441 lines)"
         }
       ]
     }
