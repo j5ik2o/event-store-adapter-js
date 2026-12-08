@@ -35,6 +35,7 @@ class Candidate:
     pulls: tuple
     tags: dict
     on_main: bool
+    parents: int = 1
 
 
 def parse(version, release_only=True):
@@ -87,6 +88,9 @@ def approved_release(candidate):
         raise GateError(f'{after} is not a release version (X.Y.Z)')
     if not candidate.on_main:
         raise GateError(f'{candidate.sha} is not reachable from main')
+    if candidate.parents != 1:
+        # merge_commit_sha は通常のマージでも PR に結び付くので、リポジトリのマージ方式の設定に頼らずここで落とす
+        raise GateError(f'{candidate.sha} has {candidate.parents} parents; only a squash merge is released')
     if list(candidate.changed_files) != [PACKAGE]:
         raise GateError(f'the commit must change only {PACKAGE}, but changes {list(candidate.changed_files)}')
     if {**candidate.parent, 'version': after} != candidate.package:
@@ -120,7 +124,7 @@ def check(args):
         parent=json.loads(read(args.parent_package)), package=json.loads(read(args.package)),
         changed_files=tuple(line for line in read(args.changed_files).splitlines() if line),
         pulls=tuple(json.loads(read(args.pulls))), tags=remote_tags(read(args.remote_tags)),
-        on_main=args.on_main == 'true',
+        on_main=args.on_main == 'true', parents=int(read(args.parents)),
     )
     return check_candidate(args.mode, candidate, args.tag)
 
@@ -133,8 +137,13 @@ def check_candidate(mode, candidate, requested_tag=None):
     if mode == 'tag' and parse(after) is None:
         print(f'no release: {after} is not a release version (X.Y.Z)', file=sys.stderr)
         return None
-    tag = approved_release(candidate)
+    tag = f'v{after}'
     remote = candidate.tags.get(tag)
+    if mode == 'tag' and remote == candidate.sha:
+        # 打ったあとに新しいタグが増えても、同じコミットのジョブの再実行は何もしないで終わる
+        print(f'no release: tag {tag} already points at {candidate.sha}', file=sys.stderr)
+        return None
+    approved_release(candidate)
     if mode == 'publish':
         if requested_tag != tag:
             raise GateError(f'tag {requested_tag} does not match the package version {after}')
@@ -143,10 +152,7 @@ def check_candidate(mode, candidate, requested_tag=None):
         return tag
     if remote is None:
         return tag
-    if remote != candidate.sha:
-        raise GateError(f'tag {tag} already exists on another commit {remote}')
-    print(f'no release: tag {tag} already points at {candidate.sha}', file=sys.stderr)
-    return None
+    raise GateError(f'tag {tag} already exists on another commit {remote}')
 
 
 def main(argv):
@@ -160,7 +166,7 @@ def main(argv):
     gate = commands.add_parser('check')
     gate.add_argument('--mode', choices=('tag', 'publish'), required=True)
     gate.add_argument('--tag')
-    for name in ('repository', 'sha', 'parent-package', 'package', 'changed-files', 'pulls', 'remote-tags'):
+    for name in ('repository', 'sha', 'parents', 'parent-package', 'package', 'changed-files', 'pulls', 'remote-tags'):
         gate.add_argument('--' + name, required=True)
     gate.add_argument('--on-main', choices=('true', 'false'), required=True)
     args = parser.parse_args(argv[1:])

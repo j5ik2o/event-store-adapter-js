@@ -1,6 +1,9 @@
+import json
 import subprocess
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 from release_test_support import GATE_SCRIPT, PACKAGE, REPOSITORY, gate, pull
 
@@ -11,11 +14,12 @@ class ReleaseGateTest(unittest.TestCase):
     TARGET = {'name': 'event-store-adapter-js', 'version': '5.3.0'}
 
     def check(self, mode='tag', parent=None, package=None, changed=(PACKAGE,), pulls=None,
-              tags=None, on_main=True, tag=None):
+              tags=None, on_main=True, tag=None, parents=1):
         candidate = gate.Candidate(
             repository=REPOSITORY, sha=self.SHA, parent=parent or self.PARENT, package=package or self.TARGET,
             changed_files=tuple(changed), pulls=tuple([pull(self.SHA)] if pulls is None else pulls),
             tags={'v5.1.0': 'b' * 40, 'v5.2.0': 'c' * 40} if tags is None else tags, on_main=on_main,
+            parents=parents,
         )
         return gate.check_candidate(mode, candidate, tag)
 
@@ -80,8 +84,14 @@ class ReleaseGateTest(unittest.TestCase):
     def test_commit_off_main_fails(self):
         self.assert_rejected('is not reachable from main', on_main=False)
 
+    def test_merge_commit_fails(self):
+        self.assert_rejected('has 2 parents; only a squash merge is released', parents=2)
+        self.assert_rejected('has 0 parents; only a squash merge is released', parents=0)
+        self.assert_rejected('has 2 parents', mode='publish', parents=2, tags={'v5.3.0': self.SHA}, tag='v5.3.0')
+
     def test_existing_tag(self):
         self.assertIsNone(self.check(tags={'v5.2.0': 'c' * 40, 'v5.3.0': self.SHA}))
+        self.assertIsNone(self.check(tags={'v5.3.0': self.SHA, 'v5.4.0': 'f' * 40}))
         self.assert_rejected('already exists on another commit', tags={'v5.3.0': 'e' * 40})
 
     def test_publish_mode(self):
@@ -116,6 +126,37 @@ class ReleaseGateTest(unittest.TestCase):
         self.assertEqual(self.cli('greater', '5.3.0', '5.2.0').returncode, 0)
         self.assertEqual(self.cli('greater', '5.2.0', '5.2.0').returncode, 1)
         self.assertEqual(self.cli('greater', '5.2.0', '5.10.0').returncode, 1)
+
+    def check_cli(self, directory, parents='1', tags=None):
+        root = Path(directory)
+        (root / 'parent.json').write_text(json.dumps(self.PARENT))
+        (root / 'package.json').write_text(json.dumps(self.TARGET))
+        (root / 'changed-files').write_text(PACKAGE + '\n')
+        (root / 'pulls.json').write_text(json.dumps([pull(self.SHA)]))
+        (root / 'remote-tags').write_text(
+            'c' * 40 + '\trefs/tags/v5.2.0\n' if tags is None else tags)
+        (root / 'parents').write_text(f'{parents}\n')
+        return self.cli(
+            'check', '--mode', 'tag', '--repository', REPOSITORY, '--sha', self.SHA,
+            '--on-main', 'true', '--parents', str(root / 'parents'),
+            '--parent-package', str(root / 'parent.json'), '--package', str(root / 'package.json'),
+            '--changed-files', str(root / 'changed-files'), '--pulls', str(root / 'pulls.json'),
+            '--remote-tags', str(root / 'remote-tags'),
+        )
+
+    def test_cli_check(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.check_cli(directory)
+            self.assertEqual((result.returncode, result.stdout), (0, 'v5.3.0\n'), result.stderr)
+            result = self.check_cli(directory, parents='2')
+            self.assertEqual((result.returncode, result.stdout), (1, ''))
+            self.assertIn('::error::' + self.SHA + ' has 2 parents; only a squash merge is released', result.stderr)
+            result = self.check_cli(
+                directory,
+                tags=self.SHA + '\trefs/tags/v5.3.0\n' + 'f' * 40 + '\trefs/tags/v5.4.0\n',
+            )
+            self.assertEqual((result.returncode, result.stdout), (0, ''), result.stderr)
+            self.assertIn('no release: tag v5.3.0 already points at ' + self.SHA, result.stderr)
 
 if __name__ == '__main__':
     unittest.main()

@@ -371,5 +371,35 @@ class ReleaseRehearsalTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn('must be greater than the latest tag v5.4.0', result.stderr)
 
+    def test_rerun_of_tag_job_is_no_op_even_after_a_newer_tag_appears(self):
+        self.open_version_branch()
+        after = self.squash_merge()
+        self.push_tag('v5.3.0', after)
+        work = self.clone()
+        self.git(work, 'tag', '-a', 'v5.4.0', '-m', 'v5.4.0')
+        self.git(work, 'push', 'origin', 'v5.4.0')
+        result, out = self.trigger(after)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(out['tag'], '')
+
+    def test_regular_merge_commit_is_rejected_by_both_gates(self):
+        self.open_version_branch()
+        merged = self.clone()
+        self.git(merged, 'merge', '--no-ff', 'origin/release/v5.3.0', '-m', 'Merge release/v5.3.0')
+        self.git(merged, 'push', 'origin', 'main')
+        sha = self.git(merged, 'rev-parse', 'HEAD')
+        self.pulls.write_text(json.dumps([pull(sha, ref='release/v5.3.0')]))
+
+        result, out = self.trigger(sha)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('has 2 parents; only a squash merge is released', result.stderr)
+        self.assertEqual(out, {})
+
+        self.git(merged, 'tag', '-a', 'v5.3.0', sha, '-m', 'v5.3.0')
+        self.git(merged, 'push', 'origin', 'v5.3.0')
+        result = self.publish_gate('v5.3.0')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('has 2 parents; only a squash merge is released', result.stderr)
+
 if __name__ == '__main__':
     unittest.main()

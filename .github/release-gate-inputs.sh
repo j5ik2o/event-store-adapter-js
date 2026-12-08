@@ -14,6 +14,8 @@ if git merge-base --is-ancestor "$sha" FETCH_HEAD; then
   on_main=true
 fi
 echo "$on_main" > "${out}/on-main"
+# 親の数。通常のマージ（親が2つ）は関門が拒否する
+git rev-list --parents -n 1 "$sha" | awk '{print NF - 1}' > "${out}/parents"
 git show "${sha}^:packages/library/package.json" > "${out}/parent.json"
 git show "${sha}:packages/library/package.json" > "${out}/package.json"
 git diff --name-only "${sha}^" "$sha" > "${out}/changed-files"
