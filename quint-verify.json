@@ -20,6 +20,27 @@
       "invariant": "publishedMonotonic",
       "max_steps": 5,
       "timeout_sec": 180
+    },
+    {
+      "spec": ".github/quint/dynamodb_occ.qnt",
+      "main": "dynamodbOccVerify",
+      "invariant": "safety",
+      "max_steps": 5,
+      "timeout_sec": 300
+    },
+    {
+      "spec": ".github/quint/dynamodb_occ.qnt",
+      "main": "dynamodbOccContentionVerify",
+      "invariant": "safety",
+      "max_steps": 4,
+      "timeout_sec": 300
+    },
+    {
+      "spec": ".github/quint/dynamodb_occ.qnt",
+      "main": "dynamodbOccRetryVerify",
+      "invariant": "safety",
+      "max_steps": 4,
+      "timeout_sec": 300
     }
   ]
 }
