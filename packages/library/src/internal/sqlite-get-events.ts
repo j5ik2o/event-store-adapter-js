@@ -3,6 +3,7 @@ import type { EventEnvelope } from "../event-envelope";
 import type { EventStore } from "../event-store";
 import { EventStoreError } from "../event-store-error";
 import { Result } from "../result";
+import { occurredAtFromEpochNanos } from "./occurred-at-validation";
 import { validateSeqNr } from "./seq-nr-validation";
 import {
   type SqliteConnectionState,
@@ -19,7 +20,6 @@ type Settings<PE, PS> = Extract<
   { type: "ok" }
 >["value"];
 
-const NANOS_PER_MILLI = BigInt(1000000);
 const MIN_NANOS = BigInt("-9223372036854775808");
 const MAX_NANOS = BigInt("9223372036854775807");
 const MAX_SEQ_NR = BigInt(Number.MAX_SAFE_INTEGER);
@@ -145,17 +145,13 @@ function restoreEvent<P>(
     return Result.err(
       EventStoreError.storage("invalid journal manifest or payload"),
     );
-  // ナノ秒からミリ秒へは切り捨てる（負の値は負の無限大方向）。
-  const millis =
-    nanos.value / NANOS_PER_MILLI -
-    (nanos.value % NANOS_PER_MILLI < BigInt(0) ? BigInt(1) : BigInt(0));
   try {
     const payload = serializer.deserialize(new Uint8Array(bytes), manifest);
     return Result.ok(
       Object.freeze({
         aggregateId,
         seqNr: Number(seqNr.value),
-        occurredAt: new Date(Number(millis)),
+        occurredAt: occurredAtFromEpochNanos(nanos.value),
         manifest,
         payload,
       }),

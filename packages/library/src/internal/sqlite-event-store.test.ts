@@ -1024,3 +1024,30 @@ describe("initialize and close failures", () => {
     });
   });
 });
+
+describe("occurred_at at the lower T-13 bound (T-3, T-13)", () => {
+  test("an event read from the lowest stored nanoseconds can be written to another store as it is", async () => {
+    const source = await newStore();
+    ok(await source.persistEvent(sqliteEventOf(1)));
+    writeSqliteRows(
+      temp.file(),
+      "UPDATE journal SET occurred_at_ns = -9223372036854775808 WHERE aid = 'Order-1' AND seq_nr = 1",
+    );
+    const [read] = ok(
+      await source.getEventsByIdSinceSeqNr(idOf("Order", "1"), 1),
+    );
+
+    const copy = await newStore({ path: temp.file("copy.sqlite3") });
+    expect(await copy.persistEvent(read)).toEqual({
+      type: "ok",
+      value: undefined,
+    });
+    expect(read.occurredAt.getTime()).toBe(-9223372036854);
+    expect(
+      readSqliteRows(
+        temp.file("copy.sqlite3"),
+        "SELECT occurred_at_ns FROM journal WHERE aid = 'Order-1' AND seq_nr = 1",
+      ),
+    ).toEqual([{ occurred_at_ns: BigInt("-9223372036854000000") }]);
+  });
+});

@@ -1,4 +1,7 @@
-import { validateOccurredAt } from "./occurred-at-validation";
+import {
+  occurredAtFromEpochNanos,
+  validateOccurredAt,
+} from "./occurred-at-validation";
 
 describe("validateOccurredAt", () => {
   test.each([-9223372036854, 9223372036854, 0])(
@@ -63,6 +66,28 @@ describe("validateOccurredAt", () => {
       expect(result.type).toBe("err");
       if (result.type !== "err") throw new Error("unreachable");
       expect(result.error).toMatchObject({ rule: "T-13" });
+    },
+  );
+});
+
+describe("occurredAtFromEpochNanos", () => {
+  test.each<[string, number]>([
+    ["-9223372036854775808", -9223372036854],
+    ["-9223372036854000001", -9223372036854],
+    ["-9223372036854000000", -9223372036854],
+    ["-9223372036853999999", -9223372036854],
+    ["9223372036854775807", 9223372036854],
+    ["-1", -1],
+    ["-1000001", -2],
+    ["1234567", 1],
+    ["0", 0],
+  ])(
+    "converts stored nanos %s to Date(%i), which can be written again (T-13)",
+    (raw, millis) => {
+      const date = occurredAtFromEpochNanos(BigInt(raw));
+
+      expect(date.getTime()).toBe(millis);
+      expect(validateOccurredAt(date).type).toBe("ok");
     },
   );
 });

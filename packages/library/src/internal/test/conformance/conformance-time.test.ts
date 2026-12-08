@@ -12,7 +12,10 @@ test.each([
   [BigInt(-1), BigInt(-1000000)],
   [BigInt(1234567), BigInt(1000000)],
   [BigInt(-1000001), BigInt(-2000000)],
-])("native time floors %s to %s", (input, expected) => {
+  [BigInt("-9223372036854775808"), BigInt("-9223372036854000000")],
+  [BigInt("-9223372036854000001"), BigInt("-9223372036854000000")],
+  [BigInt("-9223372036855000000"), BigInt("-9223372036855000000")],
+])("native time converts %s to %s", (input, expected) => {
   expect(nativeTimeEpochNanos(input)).toBe(expected);
 });
 
