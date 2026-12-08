@@ -32,3 +32,15 @@ export function validateOccurredAt(
   }
   return Result.ok(new Date(millis));
 }
+
+/**
+ * 保存されたエポックナノ秒（T-13 の範囲の内側）を Date にする。
+ * ミリ秒へは負の無限大の向きに切り下げる。ただし T-13 の下端の近くでは、切り下げると
+ * 範囲の外になるので、そのときだけ切り上げる。読んだ封筒をそのまま書き直せるようにするためである。
+ */
+export function occurredAtFromEpochNanos(nanos: bigint): Date {
+  let millis = nanos / NANOS_PER_MILLI;
+  if (nanos % NANOS_PER_MILLI < BigInt(0)) millis -= BigInt(1);
+  if (millis * NANOS_PER_MILLI < MIN_NANOS) millis += BigInt(1);
+  return new Date(Number(millis));
+}
