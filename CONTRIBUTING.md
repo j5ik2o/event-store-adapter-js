@@ -45,6 +45,7 @@ Run these from the repository root. These are the main commands CI runs.
 | `package-tests` | `pnpm run test:packages` |
 | `release-checks` | `python3 tools/conformance/manifest.py verify`, `sha256sum -c` against the fixed SHA-256 values listed in `.github/workflows/ci.yml`, `python3 tools/user-docs/check.py`, `python3 -m unittest discover -s .github/tests -v` (needs `pip install -r .github/tests/requirements.txt`), and `actionlint` (installed with `go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12`) |
 | `release-model` | `bash .github/quint/run-quint.sh ci` (needs Quint 0.32.0; see `.github/quint/README.md`) |
+| `quint-mbt` | `pnpm run test:quint-mbt` (replays Quint ITF traces against Memory and SQLite `EventStore`; needs Quint 0.32.0) |
 
 Other root scripts: `pnpm run test` runs the library tests, and `pnpm run fmt` and `pnpm run fix` format and fix the library sources with Biome.
 

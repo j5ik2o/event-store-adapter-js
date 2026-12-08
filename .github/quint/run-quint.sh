@@ -45,6 +45,7 @@ TESTS_ALL=("${TESTS_CI[@]}" release_path_test.qnt:rsPathsTest release_path_test.
   release_path_test.qnt:kotlinPathsTest release_path_test.qnt:scalaPathsTest release_path_test.qnt:javaR2aOnlyTest
   release_path_test.qnt:javaR2bPathsTest release_path_test.qnt:tagRecoveryTest release_path_test.qnt:legacyTimeoutTest)
 OCC_POSITIVE=(dynamodbOcc dynamodbOccHighContention dynamodbOccVerify dynamodbOccContentionVerify dynamodbOccRetryVerify)
+OCC_MBT_POSITIVE=(dynamodbOccMbt dynamodbOccHighContentionMbt)
 OCC_NEGATIVE=(
   noHeadOccCheck:seqNrMonotonicAndContiguous
   noJournalNotExists:noDuplicateOrOverwrite
@@ -80,7 +81,7 @@ model_file() {
 failed=0
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
-for file in release_path.qnt release_path_test.qnt release_path_js.qnt release_path_js_test.qnt dynamodb_occ.qnt dynamodb_occ_test.qnt; do
+for file in release_path.qnt release_path_test.qnt release_path_js.qnt release_path_js_test.qnt dynamodb_occ.qnt dynamodb_occ_test.qnt dynamodb_occ_mbt.qnt; do
   "${Q[@]}" typecheck "$file"
 done
 echo "typecheck: ok"
@@ -123,6 +124,16 @@ done
 for main in "${OCC_POSITIVE[@]}"; do
   echo "## dynamodb_occ:${main}  (expect: no violation of safety)"
   if "${Q[@]}" run dynamodb_occ.qnt --main="$main" --invariant=safety --max-samples="$samples" \
+    --max-steps="$STEPS" --seed="$SEED" > "$log" 2>&1 && grep -qE '^\[ok\]' "$log"; then
+    grep -E '^\[ok\]' "$log"
+  else
+    tail -n 40 "$log"
+    failed=1
+  fi
+done
+for main in "${OCC_MBT_POSITIVE[@]}"; do
+  echo "## dynamodb_occ_mbt:${main}  (expect: no violation of safety)"
+  if "${Q[@]}" run dynamodb_occ_mbt.qnt --main="$main" --step=stepMbt --invariant=safety --max-samples="$samples" \
     --max-steps="$STEPS" --seed="$SEED" > "$log" 2>&1 && grep -qE '^\[ok\]' "$log"; then
     grep -E '^\[ok\]' "$log"
   else

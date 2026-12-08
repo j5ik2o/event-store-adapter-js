@@ -8,6 +8,7 @@
   "scripts": {
     "build": "pnpm --filter event-store-adapter-js run build",
     "test": "pnpm --filter event-store-adapter-js run test",
+    "test:quint-mbt": "pnpm --filter event-store-adapter-js run test:quint-mbt",
     "test:examples": "pnpm --filter @event-store-adapter-js/examples run test",
     "test:packages": "pnpm run build && pnpm --filter @event-store-adapter-js/tests run test",
     "coverage": "pnpm --filter event-store-adapter-js run coverage",

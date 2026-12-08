@@ -484,6 +484,44 @@ jobs:
           QUINT_HOME: ${{ runner.temp }}/quint-home
         run: bash .github/quint/run-quint.sh ci
 
+  quint-mbt:
+    name: Run Quint ITF MBT tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs:
+      - changes
+      - lint
+    if: ${{ needs.changes.outputs.run_code_checks == 'true' }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+      - name: Setup Node.js
+        uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e
+        with:
+          node-version: 26.x
+          cache: pnpm
+      - name: Enable Corepack
+        run: corepack enable
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Fetch the Quint evaluator
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/quint/fetch-evaluator.sh "${RUNNER_TEMP}/quint-home"
+      - name: Run Quint ITF MBT tests
+        env:
+          QUINT_CMD: npx --yes @informalsystems/quint@0.32.0
+          QUINT_HOME: ${{ runner.temp }}/quint-home
+        run: pnpm run test:quint-mbt
+
   ci-success:
     name: CI Success
     runs-on: ubuntu-latest
@@ -498,6 +536,7 @@ jobs:
       - codecov-status
       - release-checks
       - release-model
+      - quint-mbt
     if: always()
     steps:
       - name: All checks passed
@@ -543,4 +582,5 @@ jobs:
           require_result "codecov-status" "${{ needs['codecov-status'].result }}" "${expected_code_job_result}"
           require_result "release-checks" "${{ needs['release-checks'].result }}" "success"
           require_result "release-model" "${{ needs['release-model'].result }}" "success"
+          require_result "quint-mbt" "${{ needs['quint-mbt'].result }}" "${expected_code_job_result}"
           echo "All CI checks passed successfully"
